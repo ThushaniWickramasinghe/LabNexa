@@ -1,0 +1,9 @@
+# Personal profile images
+web/profile/profile_image/*
+
+# Keep the directory
+!web/profile/profile_image/.gitkeep
+
+# Private configuration
+.env
+.env.*
