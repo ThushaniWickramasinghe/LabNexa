@@ -5,16 +5,33 @@ require_once __DIR__ . '/../init.php';
 $pageTitle = 'Add New User';
 $activePage = 'users';
 
+/* Helper */
+if (!function_exists('e')) {
+    function e($value) {
+        return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    }
+}
+
+/* Phone Number Normalization */
+if (!function_exists('normalizePhoneNumber')) {
+    function normalizePhoneNumber($number) {
+        return preg_replace('/[\s-]+/', '', trim($number));
+    }
+}
+
+/* CSRF Token */
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
+$csrfToken = $_SESSION['csrf_token'];
 $errors = [];
 
 $firstName = '';
 $lastName = '';
 $userName = '';
 $email = '';
+$password = '';
 $gender = '';
 $addressLine1 = '';
 $addressLine2 = '';
@@ -22,132 +39,198 @@ $addressLine3 = '';
 $telNo = '';
 $mobileNo = '';
 
+/* Form Submission */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
+    /* CSRF Validation */
     if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
-        $errors[] = 'Invalid request. Please try again.';
-    } else {
+        $errors['general'] = 'Invalid form submission. Please refresh the page and try again.';
+    }
 
-        $firstName = trim($_POST['first_name'] ?? '');
-        $lastName = trim($_POST['last_name'] ?? '');
-        $userName = trim($_POST['user_name'] ?? '');
-        $email = trim($_POST['email'] ?? '');
-        $password = $_POST['password'] ?? '';
-        $gender = trim($_POST['gender'] ?? '');
+    /* Get Submitted Values */
+    $firstName = trim($_POST['first_name'] ?? '');
+    $lastName = trim($_POST['last_name'] ?? '');
+    $userName = trim($_POST['user_name'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
+    $gender = trim($_POST['gender'] ?? '');
 
-        $addressLine1 = trim($_POST['address_line1'] ?? '');
-        $addressLine2 = trim($_POST['address_line2'] ?? '');
-        $addressLine3 = trim($_POST['address_line3'] ?? '');
-        $telNo = trim($_POST['telno'] ?? '');
-        $mobileNo = trim($_POST['mobile_no'] ?? '');
+    $addressLine1 = trim($_POST['address_line1'] ?? '');
+    $addressLine2 = trim($_POST['address_line2'] ?? '');
+    $addressLine3 = trim($_POST['address_line3'] ?? '');
 
-        if ($firstName === '') {
-            $errors[] = 'First name is required.';
+    $telNo = trim($_POST['telno'] ?? '');
+    $mobileNo = trim($_POST['mobile_no'] ?? '');
+
+    /* First Name */
+    if ($firstName === '') {
+        $errors['first_name'] = 'First name is required.';
+    } elseif (!preg_match('/^[A-Za-z ]+$/', $firstName)) {
+        $errors['first_name'] = 'Only letters and spaces are allowed.';
+    }
+
+    /* Last Name */
+    if ($lastName === '') {
+        $errors['last_name'] = 'Last name is required.';
+    } elseif (!preg_match('/^[A-Za-z ]+$/', $lastName)) {
+        $errors['last_name'] = 'Only letters and spaces are allowed.';
+    }
+
+    /* Username */
+    if ($userName === '') {
+        $errors['user_name'] = 'Username is required.';
+    } elseif (!preg_match('/^[A-Za-z0-9._]{4,30}$/', $userName)) {
+        $errors['user_name'] = 'Username must contain 4–30 characters and only letters, numbers, dots and underscores.';
+    }
+
+    /* Gender */
+    if ($gender === '') {
+        $errors['gender'] = 'Gender is required.';
+    } elseif (!in_array($gender, ['Male', 'Female', 'Other'], true)) {
+        $errors['gender'] = 'Please select a valid gender.';
+    }
+
+    /* Email */
+    if ($email === '') {
+        $errors['email'] = 'Email address is required.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $errors['email'] = 'Please enter a valid email address.';
+    }
+
+    /* Password */
+    if ($password === '') {
+        $errors['password'] = 'Password is required.';
+    } elseif (strlen($password) < 8) {
+        $errors['password'] = 'Password must contain at least 8 characters.';
+    }
+
+    /* Address Lines */
+    if ($addressLine1 === '') {
+        $errors['address_line1'] = 'Address Line 1 is required.';
+    }
+
+    if ($addressLine2 === '') {
+        $errors['address_line2'] = 'Address Line 2 is required.';
+    }
+
+    /* Mobile Number - Required */
+    $normalizedMobile = normalizePhoneNumber($mobileNo);
+
+    if ($normalizedMobile === '') {
+        $errors['mobile_no'] = 'Mobile number is required.';
+    } elseif (!preg_match('/^(?:07\d{8}|\+947\d{8})$/', $normalizedMobile)) {
+        $errors['mobile_no'] = 'Enter a valid Sri Lankan mobile number (07XXXXXXXX or +947XXXXXXXX).';
+    }
+
+    /* Telephone Number - Optional */
+    $normalizedTel = normalizePhoneNumber($telNo);
+
+    if ($normalizedTel !== '' && !preg_match('/^(?:0[1-9]\d{8}|\+94[1-9]\d{8})$/', $normalizedTel)) {
+        $errors['telno'] = 'Enter a valid Sri Lankan telephone number.';
+    }
+
+    /* Check Duplicate Username */
+    if ($userName !== '' && preg_match('/^[A-Za-z0-9._]{4,30}$/', $userName)) {
+        $check = $conn->prepare("
+            SELECT UserId
+            FROM users
+            WHERE UserName = ?
+            LIMIT 1
+        ");
+
+        $check->bind_param('s', $userName);
+        $check->execute();
+
+        if ($check->get_result()->num_rows > 0) {
+            $errors['user_name'] = 'This username is already registered.';
         }
 
-        if ($lastName === '') {
-            $errors[] = 'Last name is required.';
+        $check->close();
+    }
+
+    /* Check Duplicate Email */
+    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $check = $conn->prepare("
+            SELECT UserId
+            FROM users
+            WHERE Email = ?
+            LIMIT 1
+        ");
+
+        $check->bind_param('s', $email);
+        $check->execute();
+
+        if ($check->get_result()->num_rows > 0) {
+            $errors['email'] = 'This email address is already registered.';
         }
 
-        if ($userName === '') {
-            $errors[] = 'Username is required.';
-        }
+        $check->close();
+    }
 
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $errors[] = 'Please enter a valid email address.';
-        }
+    /* Create User Account */
+    if (empty($errors)) {
 
-        if (strlen($password) < 8) {
-            $errors[] = 'Password must contain at least 8 characters.';
-        }
+        $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
 
-        if (!in_array($gender, ['Male', 'Female', 'Other'], true)) {
-            $errors[] = 'Please select a valid gender.';
-        }
+        $userType = 'Student';
+        $status = '1';
 
-        // Check username and email duplicates
-        if (!$errors) {
+        $mobileNo = $normalizedMobile;
+        $telNo = $normalizedTel;
 
-            $check = $conn->prepare("
-                SELECT UserId
-                FROM users
-                WHERE UserName = ? OR Email = ?
-                LIMIT 1
-            ");
+        $stmt = $conn->prepare("
+            INSERT INTO users (
+                UserName,
+                Password,
+                FirstName,
+                LastName,
+                Gender,
+                Status,
+                Email,
+                AddressLine1,
+                AddressLine2,
+                AddressLine3,
+                TelNo,
+                MobileNo,
+                UserType
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
 
-            $check->bind_param('ss', $userName, $email);
-            $check->execute();
+        $stmt->bind_param(
+            'sssssssssssss',
+            $userName,
+            $hashedPassword,
+            $firstName,
+            $lastName,
+            $gender,
+            $status,
+            $email,
+            $addressLine1,
+            $addressLine2,
+            $addressLine3,
+            $telNo,
+            $mobileNo,
+            $userType
+        );
 
-            if ($check->get_result()->num_rows > 0) {
-                $errors[] = 'This username or email address is already registered.';
-            }
+        if ($stmt->execute()) {
 
-            $check->close();
-        }
-
-        // Create account
-        if (!$errors) {
-
-            $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
-
-            $userType = 'Student';
-            $status = '1';
-
-            $stmt = $conn->prepare("
-                INSERT INTO users (
-                    UserName,
-                    Password,
-                    FirstName,
-                    LastName,
-                    Gender,
-                    Status,
-                    Email,
-                    AddressLine1,
-                    AddressLine2,
-                    AddressLine3,
-                    TelNo,
-                    MobileNo,
-                    UserType
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ");
-
-            $stmt->bind_param(
-                'sssssssssssss',
-                $userName,
-                $hashedPassword,
-                $firstName,
-                $lastName,
-                $gender,
-                $status,
-                $email,
-                $addressLine1,
-                $addressLine2,
-                $addressLine3,
-                $telNo,
-                $mobileNo,
-                $userType
-            );
-
-            if ($stmt->execute()) {
-
-                $_SESSION['user_message'] = [
-                    'type' => 'success',
-                    'text' => 'New user account created successfully.'
-                ];
-
-                $stmt->close();
-
-                header('Location: manage.php');
-                exit();
-
-            } else {
-
-                $errors[] = 'Unable to create the user account. Please try again.';
-            }
+            $_SESSION['user_message'] = [
+                'type' => 'success',
+                'text' => 'New user account created successfully.'
+            ];
 
             $stmt->close();
+
+            header('Location: manage.php');
+            exit();
+
+        } else {
+            $errors['general'] = 'Unable to create the user account. Please try again.';
         }
+
+        $stmt->close();
     }
 }
 
@@ -205,45 +288,84 @@ ob_start();
     margin: 15px 0 18px;
     border-bottom: 1px solid #e9eff5;
 }
+
+.field-error {
+    display: block;
+    color: #dc3545;
+    font-size: 12px;
+    margin-top: 5px;
+}
+
+.has-error {
+    border-color: #dc3545 !important;
+}
+
+/* BUTTON STYLES - MATCH EDIT USER PAGE */
+
+.user-form-card .btn {
+    min-height: 39px;
+    padding: 9px 17px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.user-form-card .btn-primary {
+    background-color: #245f87;
+    border-color: #245f87;
+}
+
+.user-form-card .btn-primary:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
+
+.user-form-card .btn-light {
+    color: #52677b;
+    background-color: #f7f9fb;
+    border-color: #dce4ed !important;
+}
+
+.user-form-card .btn-light:hover {
+    background-color: #edf2f6;
+}
+
+/* BACK BUTTON */
+
+.user-back-btn {
+    background-color: #245f87;
+    border-color: #245f87;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 10px 20px;
+    border-radius: 6px;
+}
+
+.user-back-btn:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
 </style>
 
-<div class="mb-4">
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-4">
+    <div>
+        <h3 class="user-form-title">Add New User</h3>
+        <p class="user-form-description">
+            Create a new user account for the LabNexa system.
+        </p>
+    </div>
 
-    <h3 class="user-form-title">Add New User</h3>
-
-    <p class="user-form-description">
-        Create a new user account for the LabNexa system.
-    </p>
-
+    <a href="manage.php" class="btn btn-primary user-back-btn">
+        <i class="fas fa-chevron-left me-2"></i>
+        Back
+    </a>
 </div>
-
 
 <div class="user-form-card">
 
-    <?php if ($errors): ?>
+    <form method="POST" novalidate>
 
-        <div class="alert alert-danger">
-
-            <ul class="mb-0">
-
-                <?php foreach ($errors as $error): ?>
-
-                    <li><?= htmlspecialchars($error) ?></li>
-
-                <?php endforeach; ?>
-
-            </ul>
-
-        </div>
-
-    <?php endif; ?>
-
-
-    <form method="POST">
-
-        <input type="hidden" name="csrf_token"
-               value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
-
+        <input type="hidden" name="csrf_token" value="<?= e($csrfToken) ?>">
 
         <h6 class="form-section-title">Personal Information</h6>
 
@@ -251,58 +373,56 @@ ob_start();
 
             <div class="col-md-6">
                 <label>First Name *</label>
-
                 <input type="text"
                        name="first_name"
-                       class="form-control"
-                       value="<?= htmlspecialchars($firstName) ?>"
+                       class="form-control <?= isset($errors['first_name']) ? 'has-error' : '' ?>"
+                       value="<?= e($firstName) ?>"
                        required>
+                <?php if (isset($errors['first_name'])): ?>
+                    <small class="field-error"><?= e($errors['first_name']) ?></small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
                 <label>Last Name *</label>
-
                 <input type="text"
                        name="last_name"
-                       class="form-control"
-                       value="<?= htmlspecialchars($lastName) ?>"
+                       class="form-control <?= isset($errors['last_name']) ? 'has-error' : '' ?>"
+                       value="<?= e($lastName) ?>"
                        required>
+                <?php if (isset($errors['last_name'])): ?>
+                    <small class="field-error"><?= e($errors['last_name']) ?></small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
                 <label>Gender *</label>
-
-                <select name="gender" class="form-select" required>
-
+                <select name="gender"
+                        class="form-select <?= isset($errors['gender']) ? 'has-error' : '' ?>"
+                        required>
                     <option value="">Select Gender</option>
-
-                    <option value="Male" <?= $gender === 'Male' ? 'selected' : '' ?>>
-                        Male
-                    </option>
-
-                    <option value="Female" <?= $gender === 'Female' ? 'selected' : '' ?>>
-                        Female
-                    </option>
-
-                    <option value="Other" <?= $gender === 'Other' ? 'selected' : '' ?>>
-                        Other
-                    </option>
-
+                    <option value="Male" <?= $gender === 'Male' ? 'selected' : '' ?>>Male</option>
+                    <option value="Female" <?= $gender === 'Female' ? 'selected' : '' ?>>Female</option>
+                    <option value="Other" <?= $gender === 'Other' ? 'selected' : '' ?>>Other</option>
                 </select>
+                <?php if (isset($errors['gender'])): ?>
+                    <small class="field-error"><?= e($errors['gender']) ?></small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
                 <label>Email Address *</label>
-
                 <input type="email"
                        name="email"
-                       class="form-control"
-                       value="<?= htmlspecialchars($email) ?>"
+                       class="form-control <?= isset($errors['email']) ? 'has-error' : '' ?>"
+                       value="<?= e($email) ?>"
                        required>
+                <?php if (isset($errors['email'])): ?>
+                    <small class="field-error"><?= e($errors['email']) ?></small>
+                <?php endif; ?>
             </div>
 
         </div>
-
 
         <h6 class="form-section-title mt-4">Account Information</h6>
 
@@ -310,86 +430,108 @@ ob_start();
 
             <div class="col-md-6">
                 <label>Username *</label>
-
                 <input type="text"
                        name="user_name"
-                       class="form-control"
-                       value="<?= htmlspecialchars($userName) ?>"
+                       class="form-control <?= isset($errors['user_name']) ? 'has-error' : '' ?>"
+                       value="<?= e($userName) ?>"
+                       minlength="4"
+                       maxlength="30"
                        required>
+                <?php if (isset($errors['user_name'])): ?>
+                    <small class="field-error"><?= e($errors['user_name']) ?></small>
+                <?php else: ?>
+                    <small class="text-muted">4–30 characters. Letters, numbers, dots and underscores only.</small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
                 <label>Password *</label>
-
                 <input type="password"
                        name="password"
-                       class="form-control"
+                       class="form-control <?= isset($errors['password']) ? 'has-error' : '' ?>"
                        minlength="8"
                        autocomplete="new-password"
                        required>
-
-                <small class="text-muted">
-                    Minimum 8 characters.
-                </small>
+                <?php if (isset($errors['password'])): ?>
+                    <small class="field-error"><?= e($errors['password']) ?></small>
+                <?php else: ?>
+                    <small class="text-muted">Minimum 8 characters.</small>
+                <?php endif; ?>
             </div>
 
         </div>
-
 
         <h6 class="form-section-title mt-4">Contact Information</h6>
 
         <div class="row g-3">
 
             <div class="col-md-6">
-                <label>Address Line 1</label>
-
+                <label>Address Line 1 *</label>
                 <input type="text"
                        name="address_line1"
-                       class="form-control"
-                       value="<?= htmlspecialchars($addressLine1) ?>">
+                       class="form-control <?= isset($errors['address_line1']) ? 'has-error' : '' ?>"
+                       value="<?= e($addressLine1) ?>"
+                       required>
+                <?php if (isset($errors['address_line1'])): ?>
+                    <small class="field-error"><?= e($errors['address_line1']) ?></small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
-                <label>Address Line 2</label>
-
+                <label>Address Line 2 *</label>
                 <input type="text"
                        name="address_line2"
-                       class="form-control"
-                       value="<?= htmlspecialchars($addressLine2) ?>">
+                       class="form-control <?= isset($errors['address_line2']) ? 'has-error' : '' ?>"
+                       value="<?= e($addressLine2) ?>"
+                       required>
+                <?php if (isset($errors['address_line2'])): ?>
+                    <small class="field-error"><?= e($errors['address_line2']) ?></small>
+                <?php endif; ?>
             </div>
 
             <div class="col-md-6">
                 <label>Address Line 3</label>
-
                 <input type="text"
                        name="address_line3"
                        class="form-control"
-                       value="<?= htmlspecialchars($addressLine3) ?>">
+                       value="<?= e($addressLine3) ?>">
             </div>
 
             <div class="col-md-6">
-                <label>Telephone Number</label>
-
-                <input type="text"
-                       name="telno"
-                       class="form-control"
-                       value="<?= htmlspecialchars($telNo) ?>">
             </div>
 
             <div class="col-md-6">
-                <label>Mobile Number</label>
-
+                <label>Mobile Number *</label>
                 <input type="text"
                        name="mobile_no"
-                       class="form-control"
-                       value="<?= htmlspecialchars($mobileNo) ?>">
+                       class="form-control <?= isset($errors['mobile_no']) ? 'has-error' : '' ?>"
+                       value="<?= e($mobileNo) ?>"
+                       placeholder="Eg:07XXXXXXXX or +947XXXXXXXX"
+                       required>
+                <?php if (isset($errors['mobile_no'])): ?>
+                    <small class="field-error"><?= e($errors['mobile_no']) ?></small>
+                <?php endif; ?>
+            </div>
+            
+            <div class="col-md-6">
+                <label>Telephone Number</label>
+                <input type="text"
+                       name="telno"
+                       class="form-control <?= isset($errors['telno']) ? 'has-error' : '' ?>"
+                       value="<?= e($telNo) ?>"
+                       placeholder="Eg: 0112345678">
+                <?php if (isset($errors['telno'])): ?>
+                    <small class="field-error"><?= e($errors['telno']) ?></small>
+                <?php endif; ?>
             </div>
 
         </div>
 
+        <?php if (isset($errors['general'])): ?>
+            <div class="field-error mt-3"><?= e($errors['general']) ?></div>
+        <?php endif; ?>
 
         <div class="d-flex justify-content-end gap-2 mt-4">
-
             <a href="manage.php" class="btn btn-light border">
                 Cancel
             </a>
@@ -398,16 +540,13 @@ ob_start();
                 <i class="fas fa-user-plus me-2"></i>
                 Create User
             </button>
-
         </div>
 
     </form>
 
 </div>
 
-
 <?php
 $content = ob_get_clean();
-
 include __DIR__ . '/../layouts.php';
 ?>

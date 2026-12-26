@@ -100,6 +100,10 @@ $recentQuery = "
         r.StartDate,
         r.EndDate,
         r.Status,
+        r.EndDate,
+        r.ReturnTime,
+        r.ActualHandoverDate,
+        r.ActualReturnDate,
         e.EquipmentName
     FROM reservations r
     INNER JOIN equipment e
@@ -119,6 +123,19 @@ if ($recentStmt) {
 
     if ($recentResult) {
         while ($row = $recentResult->fetch_assoc()) {
+            if (
+                in_array($row['Status'], ['Handed Over', 'Overdue'], true) &&
+                empty($row['ActualReturnDate']) &&
+                !empty($row['EndDate'])
+            ) {
+                $dueTime = !empty($row['ReturnTime']) ? $row['ReturnTime'] : '23:59:59';
+                if (strlen($dueTime) === 5) { $dueTime .= ':00'; }
+                $dueTimestamp = strtotime($row['EndDate'] . ' ' . $dueTime);
+                $row['DisplayStatus'] = ($dueTimestamp !== false && $dueTimestamp < time())
+                    ? 'Overdue' : 'Handed Over';
+            } else {
+                $row['DisplayStatus'] = $row['Status'];
+            }
             $recentReservations[] = $row;
         }
     }
@@ -303,6 +320,11 @@ if (isset($_SESSION['profile_update_success'])) {
     .status-cancelled {
         background: #f0f1f3;
         color: #687787;
+    }
+
+    .status-handed-over {
+        background: #e8f1ff;
+        color: #2457a6;
     }
 
     .status-overdue {
@@ -582,13 +604,17 @@ if (isset($_SESSION['profile_update_success'])) {
                             <?php foreach ($recentReservations as $reservation): ?>
 
                                 <?php
-                                $status = $reservation['Status'];
+                                $status = $reservation['DisplayStatus'] ?? $reservation['Status'];
 
                                 $statusClass = 'status-pending';
 
                                 switch ($status) {
                                     case 'Approved':
                                         $statusClass = 'status-approved';
+                                        break;
+
+                                    case 'Handed Over':
+                                        $statusClass = 'status-handed-over';
                                         break;
 
                                     case 'Pending':

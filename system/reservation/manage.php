@@ -7,6 +7,8 @@ $db = dbConn();
 $pageTitle = 'Reservation Management';
 $activePage = 'reservation';
 
+date_default_timezone_set('Asia/Colombo');
+
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
@@ -47,7 +49,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $db->begin_transaction();
 
-        // Get the reservation and lock its record.
+        /* GET AND LOCK THE SELECTED RESERVATION */
+
         $stmt = $db->prepare("
             SELECT
                 ReservationId,
@@ -79,45 +82,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
 
-        /* CHECK EQUIPMENT AVAILABILITY BEFORE APPROVAL */
+        /* =================================================
+           APPROVE RESERVATION
+        ================================================= */
 
         if ($action === 'approve') {
 
-            $conflict = $db->prepare("
-                SELECT ReservationId
-                FROM reservations
-                WHERE EquipmentId = ?
-                  AND ReservationId <> ?
-                  AND Status = 'Approved'
-                  AND TIMESTAMP(StartDate, PickupTime)
-                      < TIMESTAMP(?, ?)
-                  AND TIMESTAMP(EndDate, ReturnTime)
-                      > TIMESTAMP(?, ?)
-                LIMIT 1
-            ");
+            /*
+             * LOCK THE EQUIPMENT ROW.
+             *
+             * Reserved is an expected status because LabNexa
+             * temporarily reserves equipment when a user
+             * submits a reservation request.
+             */
 
-            $conflict->bind_param(
-                'iissss',
-                $reservation['EquipmentId'],
-                $reservationId,
-                $reservation['EndDate'],
-                $reservation['ReturnTime'],
-                $reservation['StartDate'],
-                $reservation['PickupTime']
-            );
-
-            $conflict->execute();
-
-            $existingReservation = $conflict->get_result()->fetch_assoc();
-            $conflict->close();
-
-            if ($existingReservation) {
-                throw new Exception(
-                    'This equipment already has an approved reservation during the requested period. You cannot approve this request.'
-                );
-            }
-
-            // Equipment must be active and available.
             $equipmentCheck = $db->prepare("
                 SELECT AvailabilityStatus
                 FROM equipment
@@ -139,33 +117,106 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('The requested equipment was not found.');
             }
 
-            if ($equipment['AvailabilityStatus'] !== 'Available') {
+            /*
+             * Allow Available or Reserved.
+             * Do not allow Under Maintenance or Unavailable.
+             */
+
+            if (!in_array(
+                $equipment['AvailabilityStatus'],
+                ['Available', 'Reserved'],
+                true
+            )) {
+
                 throw new Exception(
-                    'This equipment is not currently available. It may be deactivated, reserved or under maintenance.'
+                    'This equipment cannot be approved because it is under maintenance or unavailable.'
                 );
             }
 
+
+            /*
+             * CHECK OVERLAPPING RESERVATIONS.
+             *
+             * Exclude the current reservation.
+             * Check other Pending, Approved and Handed Over
+             * reservations to prevent overlapping requests.
+             */
+
+            $conflict = $db->prepare("
+                SELECT ReservationId
+                FROM reservations
+                WHERE EquipmentId = ?
+                  AND ReservationId <> ?
+                  AND Status IN ('Pending', 'Approved', 'Handed Over')
+                  AND TIMESTAMP(
+                        StartDate,
+                        COALESCE(PickupTime, '00:00:00')
+                      ) < TIMESTAMP(?, ?)
+                  AND TIMESTAMP(
+                        EndDate,
+                        COALESCE(ReturnTime, '23:59:59')
+                      ) > TIMESTAMP(?, ?)
+                LIMIT 1
+            ");
+
+            $conflict->bind_param(
+                'iissss',
+                $reservation['EquipmentId'],
+                $reservationId,
+                $reservation['EndDate'],
+                $reservation['ReturnTime'],
+                $reservation['StartDate'],
+                $reservation['PickupTime']
+            );
+
+            $conflict->execute();
+
+            $existingReservation = $conflict->get_result()->fetch_assoc();
+            $conflict->close();
+
+            if ($existingReservation) {
+
+                throw new Exception(
+                    'This equipment already has another pending, approved or handed-over reservation during the requested period. You cannot approve this request.'
+                );
+            }
+
+
+            /*
+             * APPROVAL DETAILS
+             */
+
             $newStatus = 'Approved';
+
             $notificationType = 'RESERVATION_APPROVED';
+
             $notificationTitle = 'Reservation Approved';
+
             $notificationMessage =
                 'Your reservation request for the selected laboratory equipment has been approved by the administrator. Please check your reservation details.';
         }
 
 
-        /* REJECT RESERVATION */
+        /* =================================================
+           REJECT RESERVATION
+        ================================================= */
 
         else {
 
             $newStatus = 'Rejected';
+
             $notificationType = 'RESERVATION_REJECTED';
+
             $notificationTitle = 'Reservation Rejected';
+
             $notificationMessage =
                 'Your reservation request for the selected laboratory equipment has been rejected by the administrator. Please contact the laboratory administrator if you need further information.';
         }
 
 
-        /* UPDATE RESERVATION STATUS */
+        /* =================================================
+           UPDATE RESERVATION STATUS
+        ================================================= */
 
         $update = $db->prepare("
             UPDATE reservations
@@ -195,7 +246,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $update->close();
 
 
-        /* CREATE USER NOTIFICATION */
+        /* =================================================
+           CREATE USER NOTIFICATION
+        ================================================= */
 
         $notificationKey = 'reservation_' .
             $reservationId . '_' .
@@ -234,7 +287,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $notification->close();
 
 
-        // Commit reservation update and notification together.
+        /*
+         * RELEASE EQUIPMENT AFTER REJECTION.
+         *
+         * A rejected request must no longer keep the equipment
+         * marked as Reserved. However, preserve Reserved when
+         * another active reservation or live temporary hold exists.
+         * Preserve maintenance restrictions as well.
+         *
+         * Only update equipment that is currently Reserved. This
+         * avoids overwriting an administrator-set Unavailable or
+         * Under Maintenance status.
+         */
+        if ($action === 'reject') {
+
+            // Lock the equipment row before recalculating its status.
+            $equipmentLock = $db->prepare("
+                SELECT EquipmentId, AvailabilityStatus
+                FROM equipment
+                WHERE EquipmentId = ?
+                FOR UPDATE
+            ");
+
+            $equipmentLock->bind_param('i', $reservation['EquipmentId']);
+            $equipmentLock->execute();
+            $lockedEquipment = $equipmentLock->get_result()->fetch_assoc();
+            $equipmentLock->close();
+
+            if (!$lockedEquipment) {
+                throw new Exception('The requested equipment was not found while releasing the rejected reservation.');
+            }
+
+            if ($lockedEquipment['AvailabilityStatus'] === 'Reserved') {
+
+                $restoreEquipment = $db->prepare("
+                    UPDATE equipment e
+                    SET e.AvailabilityStatus = CASE
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM reservations r
+                            WHERE r.EquipmentId = e.EquipmentId
+                              AND r.Status IN ('Pending', 'Approved', 'Handed Over', 'Overdue')
+                        ) THEN 'Reserved'
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM maintenance m
+                            WHERE m.EquipmentId = e.EquipmentId
+                              AND m.Status = 'In Progress'
+                        ) THEN 'Under Maintenance'
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM equipment_reservation_holds h
+                            WHERE h.EquipmentId = e.EquipmentId
+                              AND h.ExpiresAt > NOW()
+                        ) THEN 'Reserved'
+                        ELSE 'Available'
+                    END
+                    WHERE e.EquipmentId = ?
+                      AND e.AvailabilityStatus = 'Reserved'
+                ");
+
+                $restoreEquipment->bind_param('i', $reservation['EquipmentId']);
+                $restoreEquipment->execute();
+                $restoreEquipment->close();
+            }
+        }
+
+        /*
+         * IMPORTANT:
+         *
+         * Approval does not release equipment. Approved equipment
+         * remains Reserved until it is physically returned or the
+         * reservation is otherwise released.
+         */
+
         $db->commit();
 
         $_SESSION['reservation_message'] = [
@@ -260,7 +386,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 
 /* =====================================================
-   GET RESERVATIONS
+   RECONCILE EQUIPMENT LEFT RESERVED WITHOUT AN ACTIVE CLAIM
+===================================================== */
+
+/*
+ * This also repairs equipment left as Reserved by an older
+ * rejected/cancelled request. Do not release equipment while
+ * another active reservation or unexpired temporary hold exists.
+ * An in-progress maintenance record takes priority over Available.
+ * Only currently Reserved equipment is considered, so manually
+ * selected Unavailable / Under Maintenance statuses are preserved.
+ */
+$reconcileEquipmentSql = "
+    UPDATE equipment e
+    SET e.AvailabilityStatus = CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM maintenance m
+            WHERE m.EquipmentId = e.EquipmentId
+              AND m.Status = 'In Progress'
+        ) THEN 'Under Maintenance'
+        ELSE 'Available'
+    END
+    WHERE e.AvailabilityStatus = 'Reserved'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM reservations r
+          WHERE r.EquipmentId = e.EquipmentId
+            AND r.Status IN ('Pending', 'Approved', 'Handed Over', 'Overdue')
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM equipment_reservation_holds h
+          WHERE h.EquipmentId = e.EquipmentId
+            AND h.ExpiresAt > NOW()
+      )
+";
+
+if (!$db->query($reconcileEquipmentSql)) {
+    error_log('LabNexa equipment status reconciliation failed: ' . $db->error);
+}
+
+
+/* =====================================================
+   GET FILTERS
 ===================================================== */
 
 $statusFilter = $_GET['status'] ?? '';
@@ -270,6 +439,21 @@ $allowedStatuses = [
     'Approved',
     'Rejected'
 ];
+
+$selectedReservationId = filter_input(
+    INPUT_GET,
+    'reservation_id',
+    FILTER_VALIDATE_INT
+);
+
+if (!$selectedReservationId || $selectedReservationId <= 0) {
+    $selectedReservationId = null;
+}
+
+
+/* =====================================================
+   GET RESERVATIONS
+===================================================== */
 
 $sql = "
     SELECT
@@ -299,8 +483,18 @@ $sql = "
         ON r.EquipmentId = e.EquipmentId
 ";
 
+$conditions = [];
+
 if (in_array($statusFilter, $allowedStatuses, true)) {
-    $sql .= " WHERE r.Status = ? ";
+    $conditions[] = "r.Status = ?";
+}
+
+if ($selectedReservationId !== null) {
+    $conditions[] = "r.ReservationId = ?";
+}
+
+if (!empty($conditions)) {
+    $sql .= " WHERE " . implode(' AND ', $conditions);
 }
 
 $sql .= " ORDER BY
@@ -314,8 +508,28 @@ $sql .= " ORDER BY
 
 $stmt = $db->prepare($sql);
 
-if (in_array($statusFilter, $allowedStatuses, true)) {
+$validStatusFilter = in_array(
+    $statusFilter,
+    $allowedStatuses,
+    true
+);
+
+if ($validStatusFilter && $selectedReservationId !== null) {
+
+    $stmt->bind_param(
+        'si',
+        $statusFilter,
+        $selectedReservationId
+    );
+
+} elseif ($validStatusFilter) {
+
     $stmt->bind_param('s', $statusFilter);
+
+} elseif ($selectedReservationId !== null) {
+
+    $stmt->bind_param('i', $selectedReservationId);
+
 }
 
 $stmt->execute();
@@ -539,6 +753,33 @@ ob_start();
     color: #8798a9 !important;
 }
 
+.reservation-selected-row {
+    background: #f0f7ff !important;
+}
+
+.reservation-selected-label {
+    display: inline-block;
+    margin-top: 5px;
+    padding: 4px 8px;
+    background: #eaf2ff;
+    color: #1769aa;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.reservation-clear-filter {
+    color: #245f87;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.reservation-clear-filter:hover {
+    color: #194b6e;
+    text-decoration: underline;
+}
+
 @media(max-width:768px) {
     .reservation-table-card {
         padding: 15px;
@@ -569,15 +810,37 @@ ob_start();
 
 <?php if ($message): ?>
 
-    <div class="alert alert-<?= htmlspecialchars($message['type']) ?> alert-dismissible fade show">
+    <div class="alert alert-<?= htmlspecialchars($message['type'], ENT_QUOTES, 'UTF-8') ?> alert-dismissible fade show">
 
-        <?= htmlspecialchars($message['text']) ?>
+        <?= htmlspecialchars($message['text'], ENT_QUOTES, 'UTF-8') ?>
 
         <button
             type="button"
             class="btn-close"
             data-bs-dismiss="alert">
         </button>
+
+    </div>
+
+<?php endif; ?>
+
+
+<!-- SELECTED RESERVATION NOTICE -->
+
+<?php if ($selectedReservationId !== null): ?>
+
+    <div class="alert alert-info d-flex flex-wrap justify-content-between align-items-center">
+
+        <div>
+            <i class="fas fa-info-circle me-2"></i>
+
+            Showing reservation request
+            <strong>#<?= (int)$selectedReservationId ?></strong>
+        </div>
+
+        <a href="manage.php" class="reservation-clear-filter">
+            View All Reservations
+        </a>
 
     </div>
 
@@ -660,6 +923,15 @@ ob_start();
 
         <form method="GET">
 
+            <?php if ($selectedReservationId !== null): ?>
+
+                <input
+                    type="hidden"
+                    name="reservation_id"
+                    value="<?= (int)$selectedReservationId ?>">
+
+            <?php endif; ?>
+
             <select
                 name="status"
                 class="reservation-filter"
@@ -727,69 +999,83 @@ ob_start();
                         ($reservation['LastName'] ?? '')
                     );
 
+                    $isSelectedReservation =
+                        $selectedReservationId !== null
+                        && (int)$reservation['ReservationId'] === $selectedReservationId;
+
                     ?>
 
-                    <tr>
+                    <tr class="<?= $isSelectedReservation ? 'reservation-selected-row' : '' ?>">
 
                         <td>
                             <strong>
                                 #<?= (int)$reservation['ReservationId'] ?>
                             </strong>
+
+                            <?php if ($isSelectedReservation): ?>
+                                <br>
+                                <span class="reservation-selected-label">
+                                    <i class="fas fa-eye me-1"></i>
+                                    Selected Request
+                                </span>
+                            <?php endif; ?>
+
                             <br>
+
                             <small class="text-muted">
-                                <?= htmlspecialchars($reservation['RequestedAt'] ?? '') ?>
+                                <?= htmlspecialchars($reservation['RequestedAt'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                             </small>
                         </td>
 
 
                         <td>
                             <strong>
-                                <?= htmlspecialchars($userName ?: $reservation['UserName']) ?>
+                                <?= htmlspecialchars($userName ?: $reservation['UserName'], ENT_QUOTES, 'UTF-8') ?>
                             </strong>
                             <br>
                             <small class="text-muted">
-                                <?= htmlspecialchars($reservation['Email'] ?? '') ?>
+                                <?= htmlspecialchars($reservation['Email'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                             </small>
                         </td>
 
 
                         <td>
                             <strong>
-                                <?= htmlspecialchars($reservation['EquipmentName']) ?>
+                                <?= htmlspecialchars($reservation['EquipmentName'], ENT_QUOTES, 'UTF-8') ?>
                             </strong>
                             <br>
                             <small class="text-muted">
-                                <?= htmlspecialchars($reservation['SerialNumber']) ?>
+                                <?= htmlspecialchars($reservation['SerialNumber'], ENT_QUOTES, 'UTF-8') ?>
                             </small>
                         </td>
 
 
                         <td>
-                            <?= htmlspecialchars($reservation['StartDate']) ?>
+                            <?= htmlspecialchars($reservation['StartDate'], ENT_QUOTES, 'UTF-8') ?>
                             <br>
                             <small class="text-muted">
-                                <?= htmlspecialchars($reservation['PickupTime']) ?>
+                                <?= htmlspecialchars($reservation['PickupTime'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                             </small>
                         </td>
 
 
                         <td>
-                            <?= htmlspecialchars($reservation['EndDate']) ?>
+                            <?= htmlspecialchars($reservation['EndDate'], ENT_QUOTES, 'UTF-8') ?>
                             <br>
                             <small class="text-muted">
-                                <?= htmlspecialchars($reservation['ReturnTime']) ?>
+                                <?= htmlspecialchars($reservation['ReturnTime'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                             </small>
                         </td>
 
 
                         <td>
-                            <?= htmlspecialchars($reservation['Purpose']) ?>
+                            <?= htmlspecialchars($reservation['Purpose'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                         </td>
 
 
                         <td>
                             <span class="reservation-status <?= $statusClass ?>">
-                                <?= htmlspecialchars($reservation['Status']) ?>
+                                <?= htmlspecialchars($reservation['Status'], ENT_QUOTES, 'UTF-8') ?>
                             </span>
                         </td>
 
@@ -808,7 +1094,7 @@ ob_start();
                                     <input
                                         type="hidden"
                                         name="csrf_token"
-                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                                        value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
 
                                     <input
                                         type="hidden"
@@ -842,7 +1128,7 @@ ob_start();
                                     <input
                                         type="hidden"
                                         name="csrf_token"
-                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                                        value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
 
                                     <input
                                         type="hidden"
@@ -885,7 +1171,18 @@ ob_start();
                     <td colspan="8" class="reservation-empty">
                         <i class="fas fa-calendar-times fa-2x mb-3"></i>
                         <br>
-                        No reservation requests found.
+
+                        <?php if ($selectedReservationId !== null): ?>
+
+                            Reservation request #<?= (int)$selectedReservationId ?>
+                            could not be found.
+
+                        <?php else: ?>
+
+                            No reservation requests found.
+
+                        <?php endif; ?>
+
                     </td>
                 </tr>
 

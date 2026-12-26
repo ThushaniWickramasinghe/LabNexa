@@ -11,14 +11,13 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
+$csrfToken = $_SESSION['csrf_token'];
 $errors = [];
 
-$serialNumber = '';
 $equipmentName = '';
 $category = '';
 $description = '';
 $availabilityStatus = 'Available';
-$location = '';
 
 $uploadDirectory = __DIR__ . '/../uploads/equipment/';
 
@@ -28,86 +27,74 @@ if (!is_dir($uploadDirectory)) {
 }
 
 
-/* Handle form submission */
+/* =====================================================
+   HANDLE FORM SUBMISSION
+===================================================== */
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
+    /* CSRF Validation */
     if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
 
-        $errors[] = 'Invalid request. Please try again.';
+        $errors['general'] = 'Invalid request. Please refresh the page and try again.';
 
     } else {
 
-        $serialNumber = trim($_POST['serial_number'] ?? '');
+        /* Get Submitted Values */
         $equipmentName = trim($_POST['equipment_name'] ?? '');
         $category = trim($_POST['category'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        $availabilityStatus = trim($_POST['availability_status'] ?? 'Available');
-        $location = trim($_POST['location'] ?? '');
 
-        $allowedStatuses = [
-            'Available',
-            'Unavailable',
-            'Under Maintenance'
-        ];
 
-        if ($serialNumber === '') {
-            $errors[] = 'Serial number is required.';
-        }
+        /* REQUIRED FIELD VALIDATION */
 
         if ($equipmentName === '') {
-            $errors[] = 'Equipment name is required.';
+            $errors['equipment_name'] = 'Equipment name is required.';
         }
+
+
+        /* CATEGORY VALIDATION */
 
         if ($category === '') {
-            $errors[] = 'Please enter or select a category.';
-        }
 
-        if ($location === '') {
-            $errors[] = 'Location is required.';
-        }
+            $errors['category'] = 'Please select a category.';
 
-        if (!in_array($availabilityStatus, $allowedStatuses, true)) {
-            $errors[] = 'Please select a valid availability status.';
-        }
+        } else {
 
-
-        /* Check duplicate serial number */
-
-        if (!$errors) {
-
-            $check = $db->prepare("
-                SELECT EquipmentId
-                FROM equipment
-                WHERE SerialNumber = ?
+            $checkCategory = $db->prepare("
+                SELECT c_id
+                FROM category
+                WHERE c_name = ? AND c_status = 1
                 LIMIT 1
             ");
 
-            $check->bind_param('s', $serialNumber);
-            $check->execute();
+            $checkCategory->bind_param('s', $category);
+            $checkCategory->execute();
 
-            if ($check->get_result()->num_rows > 0) {
-                $errors[] = 'This serial number is already registered.';
+            if ($checkCategory->get_result()->num_rows === 0) {
+                $errors['category'] = 'Please select a valid category.';
             }
 
-            $check->close();
+            $checkCategory->close();
         }
 
 
-        /* Validate image */
+        /* VALIDATE IMAGE */
 
         $imagePath = null;
 
-        if (isset($_FILES['equipment_image']) &&
-            $_FILES['equipment_image']['error'] !== UPLOAD_ERR_NO_FILE) {
+        if (
+            isset($_FILES['equipment_image']) &&
+            $_FILES['equipment_image']['error'] !== UPLOAD_ERR_NO_FILE
+        ) {
 
             if ($_FILES['equipment_image']['error'] !== UPLOAD_ERR_OK) {
 
-                $errors[] = 'There was a problem uploading the image.';
+                $errors['equipment_image'] = 'There was a problem uploading the image.';
 
             } elseif ($_FILES['equipment_image']['size'] > 5 * 1024 * 1024) {
 
-                $errors[] = 'Image size must not exceed 5 MB.';
+                $errors['equipment_image'] = 'Image size must not exceed 5 MB.';
 
             } else {
 
@@ -117,11 +104,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ];
 
                 $finfo = new finfo(FILEINFO_MIME_TYPE);
-                $mimeType = $finfo->file($_FILES['equipment_image']['tmp_name']);
+
+                $mimeType = $finfo->file(
+                    $_FILES['equipment_image']['tmp_name']
+                );
 
                 if (!isset($allowedMimeTypes[$mimeType])) {
 
-                    $errors[] = 'Only JPG, JPEG and PNG images are allowed.';
+                    $errors['equipment_image'] = 'Only JPG, JPEG and PNG images are allowed.';
 
                 } else {
 
@@ -142,67 +132,127 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     } else {
 
-                        $errors[] = 'Unable to save the uploaded image.';
+                        $errors['equipment_image'] = 'Unable to save the uploaded image.';
                     }
                 }
             }
         }
 
 
-        /* Insert equipment */
+        /* INSERT EQUIPMENT AND GENERATE SERIAL NUMBER */
 
-        if (!$errors) {
+        if (empty($errors)) {
 
-            $stmt = $db->prepare("
-                INSERT INTO equipment (
-                    SerialNumber,
-                    EquipmentName,
-                    Category,
-                    Description,
-                    EquipmentImage,
-                    AvailabilityStatus,
-                    Location
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ");
+            // Temporary unique value used until EquipmentId is generated.
+            $temporarySerialNumber = 'TMP' . bin2hex(random_bytes(8));
 
-            $stmt->bind_param(
-                'sssssss',
-                $serialNumber,
-                $equipmentName,
-                $category,
-                $description,
-                $imagePath,
-                $availabilityStatus,
-                $location
-            );
+            $db->begin_transaction();
 
-            if ($stmt->execute()) {
+            try {
+
+                $stmt = $db->prepare("
+                    INSERT INTO equipment (
+                        SerialNumber,
+                        EquipmentName,
+                        Category,
+                        Description,
+                        EquipmentImage,
+                        AvailabilityStatus
+                    )
+                    VALUES (?, ?, ?, ?, ?, 'Available')
+                ");
+
+                $stmt->bind_param(
+                    'sssss',
+                    $temporarySerialNumber,
+                    $equipmentName,
+                    $category,
+                    $description,
+                    $imagePath
+                );
+
+                if (!$stmt->execute()) {
+                    throw new Exception('Unable to insert equipment.');
+                }
+
+                // Get the automatically generated EquipmentId.
+                $equipmentId = $db->insert_id;
+
+                $stmt->close();
+
+
+                // Generate the LabNexa serial number.
+                $serialNumber = 'LNX-EQ-' . str_pad(
+                    $equipmentId,
+                    4,
+                    '0',
+                    STR_PAD_LEFT
+                );
+
+
+                // Update the temporary serial number.
+                $updateStmt = $db->prepare("
+                    UPDATE equipment
+                    SET SerialNumber = ?
+                    WHERE EquipmentId = ?
+                ");
+
+                $updateStmt->bind_param(
+                    'si',
+                    $serialNumber,
+                    $equipmentId
+                );
+
+                if (!$updateStmt->execute()) {
+                    throw new Exception('Unable to generate equipment serial number.');
+                }
+
+                $updateStmt->close();
+
+                // Save both operations permanently.
+                $db->commit();
 
                 $_SESSION['equipment_message'] = [
                     'type' => 'success',
                     'text' => 'Equipment added successfully.'
                 ];
 
-                $stmt->close();
-
                 header('Location: manage.php');
                 exit();
 
-            } else {
+            } catch (Exception $e) {
 
-                // Remove the uploaded image if the database insert failed.
-                if ($imagePath && is_file($uploadDirectory . basename($imagePath))) {
+                // Undo database changes if anything fails.
+                $db->rollback();
+
+                // Remove uploaded image if database operation fails.
+                if (
+                    $imagePath &&
+                    is_file($uploadDirectory . basename($imagePath))
+                ) {
                     unlink($uploadDirectory . basename($imagePath));
                 }
 
-                $errors[] = 'Unable to add equipment. Please try again.';
+                $errors['general'] = 'Unable to add equipment. Please try again.';
             }
 
-            $stmt->close();
+        } else {
+
+            // Remove uploaded image if validation fails.
+            if (
+                $imagePath &&
+                is_file($uploadDirectory . basename($imagePath))
+            ) {
+                unlink($uploadDirectory . basename($imagePath));
+            }
         }
     }
 }
+
+
+/* =====================================================
+   PAGE CONTENT
+===================================================== */
 
 ob_start();
 ?>
@@ -281,49 +331,102 @@ ob_start();
     height: 100%;
     object-fit: cover;
 }
+
+/* VALIDATION ERROR STYLES */
+
+.field-error {
+    display: block;
+    color: #dc3545;
+    font-size: 12px;
+    margin-top: 5px;
+}
+
+.has-error {
+    border-color: #dc3545 !important;
+}
+
+/* BUTTON STYLES - MATCH EDIT USER PAGE */
+
+.equipment-form-card .btn {
+    min-height: 39px;
+    padding: 9px 17px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.equipment-form-card .btn-primary {
+    background-color: #245f87;
+    border-color: #245f87;
+}
+
+.equipment-form-card .btn-primary:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
+
+.equipment-form-card .btn-light {
+    color: #52677b;
+    background-color: #f7f9fb;
+    border-color: #dce4ed !important;
+}
+
+.equipment-form-card .btn-light:hover {
+    background-color: #edf2f6;
+}
+
+/* BACK BUTTON */
+
+.equipment-back-btn {
+    background-color: #245f87;
+    border-color: #245f87;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 10px 20px;
+    border-radius: 6px;
+}
+
+.equipment-back-btn:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
 </style>
 
 
-<div class="mb-4">
+<!-- PAGE HEADING -->
 
-    <h3 class="equipment-form-title">Add New Equipment</h3>
+<div class="d-flex flex-wrap justify-content-between align-items-start mb-4">
 
-    <p class="equipment-form-description">
-        Enter the equipment details to register a new laboratory resource.
-    </p>
+    <div>
+        <h3 class="equipment-form-title">Add New Equipment</h3>
+
+        <p class="equipment-form-description">
+            Enter the equipment details to register a new laboratory resource.
+        </p>
+    </div>
+
+    <a href="manage.php" class="btn btn-primary equipment-back-btn">
+        <i class="fas fa-chevron-left me-2"></i>
+        Back
+    </a>
 
 </div>
 
 
+<!-- EQUIPMENT FORM -->
+
 <div class="equipment-form-card">
 
-    <?php if ($errors): ?>
-
-        <div class="alert alert-danger">
-
-            <ul class="mb-0">
-
-                <?php foreach ($errors as $error): ?>
-
-                    <li><?= htmlspecialchars($error) ?></li>
-
-                <?php endforeach; ?>
-
-            </ul>
-
-        </div>
-
-    <?php endif; ?>
-
-
-    <form method="POST" enctype="multipart/form-data">
+    <form method="POST" enctype="multipart/form-data" novalidate>
 
         <input
             type="hidden"
             name="csrf_token"
-            value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
+            value="<?= htmlspecialchars($csrfToken) ?>"
         >
 
+
+        <!-- EQUIPMENT INFORMATION -->
 
         <h6 class="equipment-section-title">Equipment Information</h6>
 
@@ -336,98 +439,65 @@ ob_start();
                 <input
                     type="text"
                     name="equipment_name"
-                    class="form-control"
+                    class="form-control <?= isset($errors['equipment_name']) ? 'has-error' : '' ?>"
                     placeholder="Enter equipment name"
                     value="<?= htmlspecialchars($equipmentName) ?>"
                     required
                 >
 
-            </div>
-
-            <div class="col-md-6">
-
-                <label>Serial Number *</label>
-
-                <input
-                    type="text"
-                    name="serial_number"
-                    class="form-control"
-                    placeholder="Enter serial number"
-                    value="<?= htmlspecialchars($serialNumber) ?>"
-                    required
-                >
+                <?php if (isset($errors['equipment_name'])): ?>
+                    <small class="field-error">
+                        <?= htmlspecialchars($errors['equipment_name']) ?>
+                    </small>
+                <?php endif; ?>
 
             </div>
+
+
+            <!-- CATEGORY DROPDOWN -->
 
             <div class="col-md-6">
 
                 <label>Category *</label>
 
-                <input
-                    type="text"
-                    name="category"
-                    class="form-control"
-                    list="equipmentCategories"
-                    placeholder="Enter or select a category"
-                    value="<?= htmlspecialchars($category) ?>"
-                    required
-                >
-
-                <datalist id="equipmentCategories">
-                    <option value="Computers">
-                    <option value="Microscopes">
-                    <option value="Oscilloscopes">
-                    <option value="3D Printers">
-                    <option value="Testing Equipment">
-                    <option value="Measurement Devices">
-                    <option value="Other">
-                </datalist>
-
-            </div>
-
-            <div class="col-md-6">
-
-                <label>Location *</label>
-
-                <input
-                    type="text"
-                    name="location"
-                    class="form-control"
-                    placeholder="Enter laboratory or room location"
-                    value="<?= htmlspecialchars($location) ?>"
-                    required
-                >
-
-            </div>
-
-            <div class="col-md-6">
-
-                <label>Availability Status *</label>
-
                 <select
-                    name="availability_status"
-                    class="form-select"
+                    name="category"
+                    class="form-select <?= isset($errors['category']) ? 'has-error' : '' ?>"
                     required
                 >
 
-                    <option value="Available"
-                        <?= $availabilityStatus === 'Available' ? 'selected' : '' ?>>
-                        Available
-                    </option>
+                    <option value="">Select a category</option>
 
-                    <option value="Unavailable"
-                        <?= $availabilityStatus === 'Unavailable' ? 'selected' : '' ?>>
-                        Unavailable
-                    </option>
+                    <?php
+                    $categoryResult = $db->query("
+                        SELECT c_name
+                        FROM category
+                        WHERE c_status = 1
+                        ORDER BY c_name ASC
+                    ");
 
-                    <option value="Under Maintenance"
-                        <?= $availabilityStatus === 'Under Maintenance' ? 'selected' : '' ?>>
-                        Under Maintenance
-                    </option>
+                    while ($categoryRow = $categoryResult->fetch_assoc()):
+                    ?>
+
+                        <option
+                            value="<?= htmlspecialchars($categoryRow['c_name']) ?>"
+                            <?= $category === $categoryRow['c_name'] ? 'selected' : '' ?>
+                        >
+                            <?= htmlspecialchars($categoryRow['c_name']) ?>
+                        </option>
+
+                    <?php endwhile; ?>
 
                 </select>
 
+                <?php if (isset($errors['category'])): ?>
+                    <small class="field-error">
+                        <?= htmlspecialchars($errors['category']) ?>
+                    </small>
+                <?php endif; ?>
+
             </div>
+
 
             <div class="col-12">
 
@@ -445,6 +515,8 @@ ob_start();
         </div>
 
 
+        <!-- EQUIPMENT IMAGE -->
+
         <h6 class="equipment-section-title mt-4">Equipment Image</h6>
 
         <div class="row g-3 align-items-center">
@@ -459,6 +531,7 @@ ob_start();
 
             </div>
 
+
             <div class="col-md-8">
 
                 <label>Upload Equipment Image</label>
@@ -467,7 +540,7 @@ ob_start();
                     type="file"
                     name="equipment_image"
                     id="equipmentImage"
-                    class="form-control"
+                    class="form-control <?= isset($errors['equipment_image']) ? 'has-error' : '' ?>"
                     accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                 >
 
@@ -475,10 +548,27 @@ ob_start();
                     JPG, JPEG or PNG only. Maximum file size: 5 MB.
                 </small>
 
+                <?php if (isset($errors['equipment_image'])): ?>
+                    <small class="field-error">
+                        <?= htmlspecialchars($errors['equipment_image']) ?>
+                    </small>
+                <?php endif; ?>
+
             </div>
 
         </div>
 
+
+        <!-- GENERAL ERROR MESSAGE -->
+
+        <?php if (isset($errors['general'])): ?>
+            <div class="field-error mt-3">
+                <?= htmlspecialchars($errors['general']) ?>
+            </div>
+        <?php endif; ?>
+
+
+        <!-- FORM BUTTONS -->
 
         <div class="d-flex justify-content-end gap-2 mt-4">
 
@@ -487,10 +577,8 @@ ob_start();
             </a>
 
             <button type="submit" class="btn btn-primary">
-
                 <i class="fas fa-plus me-2"></i>
                 Add Equipment
-
             </button>
 
         </div>
@@ -499,6 +587,8 @@ ob_start();
 
 </div>
 
+
+<!-- IMAGE PREVIEW -->
 
 <script>
 document.getElementById('equipmentImage').addEventListener('change', function () {
@@ -514,22 +604,31 @@ document.getElementById('equipmentImage').addEventListener('change', function ()
     const allowedTypes = ['image/jpeg', 'image/png'];
 
     if (!allowedTypes.includes(file.type)) {
+
         alert('Please select a JPG, JPEG or PNG image.');
+
         this.value = '';
+
         preview.innerHTML = '<i class="fas fa-camera fa-2x"></i>';
+
         return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
+
         alert('Image size must not exceed 5 MB.');
+
         this.value = '';
+
         preview.innerHTML = '<i class="fas fa-camera fa-2x"></i>';
+
         return;
     }
 
     const reader = new FileReader();
 
     reader.onload = function (event) {
+
         preview.innerHTML = '';
 
         const img = document.createElement('img');

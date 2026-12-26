@@ -7,88 +7,86 @@ $db = dbConn();
 $pageTitle = 'Equipment Management';
 $activePage = 'equipment';
 
+/* ---------------------------------
+  CSRF TOKEN
+--------------------------------- */
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-
-/* =====================================================
-   HANDLE EQUIPMENT ACTIONS
-===================================================== */
-
+/* ---------------------------------
+  HANDLE POST ACTIONS
+--------------------------------- */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
+    $token = $_POST['csrf_token'] ?? '';
+
+    if (!hash_equals($_SESSION['csrf_token'], $token)) {
+        $_SESSION['equipment_message'] = [
+            'type' => 'error',
+            'text' => 'Invalid security token. Please try again.'
+        ];
+
+        header('Location: manage.php');
+        exit;
+    }
+
     $action = $_POST['action'] ?? '';
+    $equipmentId = filter_var(
+        $_POST['equipment_id'] ?? '',
+        FILTER_VALIDATE_INT
+    );
 
-    // Validate CSRF token
-    if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
-
+    if (!$equipmentId || $equipmentId <= 0) {
         $_SESSION['equipment_message'] = [
-            'type' => 'danger',
-            'text' => 'Invalid request. Please try again.'
+            'type' => 'error',
+            'text' => 'Invalid equipment ID.'
         ];
 
         header('Location: manage.php');
-        exit();
+        exit;
     }
 
-    $equipmentId = filter_input(INPUT_POST, 'equipment_id', FILTER_VALIDATE_INT);
+    /* ACTIVATE / DEACTIVATE */
+    if ($action === 'toggle_status') {
 
-    if (!$equipmentId) {
+        $newStatus = $_POST['new_status'] ?? '';
 
-        $_SESSION['equipment_message'] = [
-            'type' => 'danger',
-            'text' => 'Invalid equipment selected.'
-        ];
-
-        header('Location: manage.php');
-        exit();
-    }
-
-
-    /* ACTIVATE / DEACTIVATE EQUIPMENT */
-
-    if ($action === 'activate' || $action === 'deactivate') {
-
-        $newStatus = ($action === 'activate') ? 'Available' : 'Unavailable';
-
-        $stmt = $db->prepare("
-            UPDATE equipment
-            SET AvailabilityStatus = ?
-            WHERE EquipmentId = ?
-            AND AvailabilityStatus IN ('Available', 'Unavailable')
-        ");
-
-        $stmt->bind_param('si', $newStatus, $equipmentId);
-        $stmt->execute();
-
-        if ($stmt->affected_rows > 0) {
+        if (!in_array($newStatus, ['Available', 'Unavailable'], true)) {
 
             $_SESSION['equipment_message'] = [
-                'type' => 'success',
-                'text' => ($action === 'activate')
-                    ? 'Equipment activated successfully. It is now available.'
-                    : 'Equipment deactivated successfully. It is now unavailable.'
+                'type' => 'error',
+                'text' => 'Invalid equipment status.'
             ];
-
         } else {
 
-            $_SESSION['equipment_message'] = [
-                'type' => 'warning',
-                'text' => 'The equipment status could not be changed. It may already have this status or may be reserved or under maintenance.'
-            ];
+            $stmt = $db->prepare("
+                UPDATE equipment
+                SET AvailabilityStatus = ?
+                WHERE EquipmentId = ?
+                AND AvailabilityStatus IN ('Available', 'Unavailable')
+            ");
+
+            $stmt->bind_param('si', $newStatus, $equipmentId);
+            $stmt->execute();
+
+            if ($stmt->affected_rows > 0) {
+                $_SESSION['equipment_message'] = [
+                    'type' => 'success',
+                    'text' => 'Equipment status updated successfully.'
+                ];
+            } else {
+                $_SESSION['equipment_message'] = [
+                    'type' => 'error',
+                    'text' => 'Equipment status could not be updated.'
+                ];
+            }
+
+            $stmt->close();
         }
 
-        $stmt->close();
-
-        header('Location: manage.php');
-        exit();
-    }
-
-
     /* DELETE EQUIPMENT */
-
-    if ($action === 'delete') {
+    } elseif ($action === 'delete') {
 
         $stmt = $db->prepare("
             SELECT EquipmentImage
@@ -105,78 +103,161 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$equipment) {
 
             $_SESSION['equipment_message'] = [
-                'type' => 'danger',
-                'text' => 'Equipment record not found.'
+                'type' => 'error',
+                'text' => 'Equipment not found.'
             ];
+        } else {
 
-            header('Location: manage.php');
-            exit();
-        }
+            try {
 
-        try {
+                $deleteStmt = $db->prepare("
+                    DELETE FROM equipment
+                    WHERE EquipmentId = ?
+                ");
 
-            $delete = $db->prepare("
-                DELETE FROM equipment
-                WHERE EquipmentId = ?
-            ");
+                $deleteStmt->bind_param('i', $equipmentId);
+                $deleteStmt->execute();
 
-            $delete->bind_param('i', $equipmentId);
-            $delete->execute();
+                $deleted = $deleteStmt->affected_rows > 0;
+                $deleteStmt->close();
 
-            if ($delete->affected_rows > 0) {
+                if ($deleted) {
 
-                $image = $equipment['EquipmentImage'] ?? '';
+                    if (!empty($equipment['EquipmentImage'])) {
 
-                if ($image !== '') {
+                        $imagePath = __DIR__ . '/../uploads/equipment/' .
+                            basename($equipment['EquipmentImage']);
 
-                    $imagePath = realpath(__DIR__ . '/../' . $image);
-                    $uploadDirectory = realpath(__DIR__ . '/../uploads/equipment');
-
-                    if (
-                        $imagePath &&
-                        $uploadDirectory &&
-                        strpos($imagePath, $uploadDirectory . DIRECTORY_SEPARATOR) === 0 &&
-                        is_file($imagePath)
-                    ) {
-                        unlink($imagePath);
+                        if (is_file($imagePath)) {
+                            unlink($imagePath);
+                        }
                     }
+
+                    $_SESSION['equipment_message'] = [
+                        'type' => 'success',
+                        'text' => 'Equipment deleted successfully.'
+                    ];
+                } else {
+
+                    $_SESSION['equipment_message'] = [
+                        'type' => 'error',
+                        'text' => 'Unable to delete this equipment.'
+                    ];
                 }
 
-                $_SESSION['equipment_message'] = [
-                    'type' => 'success',
-                    'text' => 'Equipment deleted successfully.'
-                ];
-
-            } else {
+            } catch (mysqli_sql_exception $e) {
 
                 $_SESSION['equipment_message'] = [
-                    'type' => 'danger',
-                    'text' => 'Unable to delete equipment.'
+                    'type' => 'error',
+                    'text' => 'Unable to delete this equipment because it may be linked to existing reservations.'
                 ];
             }
-
-            $delete->close();
-
-        } catch (mysqli_sql_exception $e) {
-
-            $_SESSION['equipment_message'] = [
-                'type' => 'danger',
-                'text' => 'This equipment cannot be deleted because it is linked to existing reservations or other records.'
-            ];
         }
 
-        header('Location: manage.php');
-        exit();
+    } else {
+
+        $_SESSION['equipment_message'] = [
+            'type' => 'error',
+            'text' => 'Invalid action.'
+        ];
     }
+
+    header('Location: manage.php');
+    exit;
 }
 
 
-/* =====================================================
-   SEARCH EQUIPMENT
-===================================================== */
+/* ---------------------------------
+  FLASH MESSAGE
+--------------------------------- */
+$message = $_SESSION['equipment_message'] ?? null;
+unset($_SESSION['equipment_message']);
 
+
+/* ---------------------------------
+  SEARCH AND FILTER VALUES
+--------------------------------- */
 $search = trim($_GET['search'] ?? '');
+$categoryFilter = trim($_GET['category'] ?? '');
+$statusFilter = trim($_GET['status'] ?? '');
 
+$allowedStatuses = [
+    '',
+    'Available',
+    'Unavailable',
+    'Under Maintenance'
+];
+
+if (!in_array($statusFilter, $allowedStatuses, true)) {
+    $statusFilter = '';
+}
+
+
+/* ---------------------------------
+  CATEGORY OPTIONS
+--------------------------------- */
+$categories = [];
+
+$categoryResult = $db->query("
+    SELECT DISTINCT Category
+    FROM equipment
+    WHERE Category IS NOT NULL
+    AND Category <> ''
+    ORDER BY Category ASC
+");
+
+while ($row = $categoryResult->fetch_assoc()) {
+    $categories[] = $row['Category'];
+}
+
+
+/* ---------------------------------
+  EQUIPMENT STATISTICS
+--------------------------------- */
+$statsResult = $db->query("
+    SELECT
+        COUNT(*) AS total,
+        SUM(AvailabilityStatus = 'Available') AS available,
+        SUM(AvailabilityStatus = 'Reserved') AS reserved,
+        SUM(AvailabilityStatus = 'Unavailable') AS unavailable,
+        SUM(AvailabilityStatus = 'Under Maintenance') AS maintenance
+    FROM equipment
+");
+
+$stats = $statsResult ? $statsResult->fetch_assoc() : [
+    'total' => 0,
+    'available' => 0,
+    'reserved' => 0,
+    'unavailable' => 0,
+    'maintenance' => 0
+];
+
+
+/* ---------------------------------
+  TAB COUNTS
+--------------------------------- */
+$tabCountsResult = $db->query("
+    SELECT
+        COUNT(*) AS all_count,
+        SUM(AvailabilityStatus = 'Available') AS available_count,
+        SUM(AvailabilityStatus = 'Unavailable') AS unavailable_count,
+        SUM(AvailabilityStatus = 'Under Maintenance') AS maintenance_count
+    FROM equipment
+");
+
+$tabCounts = $tabCountsResult
+    ? $tabCountsResult->fetch_assoc()
+    : [
+        'all_count' => 0,
+        'available_count' => 0,
+        'unavailable_count' => 0,
+        'maintenance_count' => 0
+    ];
+
+
+/* ---------------------------------
+  FETCH EQUIPMENT
+--------------------------------- */
 $sql = "
     SELECT
         EquipmentId,
@@ -185,152 +266,129 @@ $sql = "
         Category,
         Description,
         EquipmentImage,
-        AvailabilityStatus,
-        Location,
-        CreatedAt
+        AvailabilityStatus
     FROM equipment
+    WHERE 1 = 1
 ";
+
+$params = [];
+$types = '';
 
 if ($search !== '') {
 
     $sql .= "
-        WHERE EquipmentName LIKE ?
-        OR SerialNumber LIKE ?
-        OR Category LIKE ?
-        OR Location LIKE ?
+        AND (
+            EquipmentName LIKE ?
+            OR SerialNumber LIKE ?
+            OR Category LIKE ?
+        )
     ";
+
+    $searchTerm = '%' . $search . '%';
+
+    $params[] = $searchTerm;
+    $params[] = $searchTerm;
+    $params[] = $searchTerm;
+
+    $types .= 'sss';
+}
+
+if ($categoryFilter !== '') {
+
+    $sql .= " AND Category = ?";
+
+    $params[] = $categoryFilter;
+    $types .= 's';
+}
+
+if ($statusFilter !== '') {
+
+    $sql .= " AND AvailabilityStatus = ?";
+
+    $params[] = $statusFilter;
+    $types .= 's';
 }
 
 $sql .= " ORDER BY EquipmentId DESC";
 
 $stmt = $db->prepare($sql);
 
-if ($search !== '') {
-
-    $searchValue = "%{$search}%";
-
-    $stmt->bind_param(
-        'ssss',
-        $searchValue,
-        $searchValue,
-        $searchValue,
-        $searchValue
-    );
+if (!empty($params)) {
+    $stmt->bind_param($types, ...$params);
 }
 
 $stmt->execute();
+$equipmentResult = $stmt->get_result();
 
-$result = $stmt->get_result();
 
-$equipmentList = [];
+/* ---------------------------------
+  TAB URL GENERATOR
+--------------------------------- */
+function equipmentTabUrl($status, $search, $category)
+{
+    $params = [];
 
-while ($row = $result->fetch_assoc()) {
-    $equipmentList[] = $row;
+    if ($search !== '') {
+        $params['search'] = $search;
+    }
+
+    if ($category !== '') {
+        $params['category'] = $category;
+    }
+
+    if ($status !== '') {
+        $params['status'] = $status;
+    }
+
+    return 'manage.php' . (!empty($params)
+        ? '?' . http_build_query($params)
+        : '');
 }
 
-$stmt->close();
 
-
-/* =====================================================
-   EQUIPMENT STATISTICS
-===================================================== */
-
-$statsResult = $db->query("
-    SELECT
-        COUNT(*) AS total,
-
-        SUM(CASE
-            WHEN AvailabilityStatus = 'Available'
-            THEN 1 ELSE 0
-        END) AS available,
-
-        SUM(CASE
-            WHEN AvailabilityStatus = 'Reserved'
-            THEN 1 ELSE 0
-        END) AS reserved,
-
-        SUM(CASE
-            WHEN AvailabilityStatus = 'Unavailable'
-            THEN 1 ELSE 0
-        END) AS unavailable,
-
-        SUM(CASE
-            WHEN AvailabilityStatus = 'Under Maintenance'
-            THEN 1 ELSE 0
-        END) AS maintenance
-
-    FROM equipment
-");
-
-$stats = $statsResult->fetch_assoc();
-
-$totalEquipment = (int)($stats['total'] ?? 0);
-$availableEquipment = (int)($stats['available'] ?? 0);
-$reservedEquipment = (int)($stats['reserved'] ?? 0);
-$unavailableEquipment = (int)($stats['unavailable'] ?? 0);
-$maintenanceEquipment = (int)($stats['maintenance'] ?? 0);
-
-
-/* =====================================================
-   SUCCESS / ERROR MESSAGE
-===================================================== */
-
-$message = $_SESSION['equipment_message'] ?? null;
-unset($_SESSION['equipment_message']);
-
-
-/* =====================================================
-   PAGE CONTENT
-===================================================== */
-
+/* ---------------------------------
+  PAGE CONTENT
+--------------------------------- */
 ob_start();
 ?>
 
 <style>
 
-/* PAGE HEADING */
-
-.equipment-heading {
+/* ---------------------------------
+   PAGE HEADING
+--------------------------------- */
+.equipment-page-title {
     color: #102a43;
     font-size: 23px;
     font-weight: 700;
     margin-bottom: 5px;
 }
 
-.equipment-description {
+.equipment-page-description {
     color: #71869d;
     font-size: 12px;
     margin-bottom: 24px;
 }
 
 
-/* STATISTICS CARDS */
-
+/* ---------------------------------
+   STAT CARDS
+--------------------------------- */
 .equipment-stat-card {
-    background: #ffffff;
+    background: #fff;
     border: 1px solid #e9eff5;
     border-radius: 12px;
-    padding: 18px 15px;
+    padding: 21px;
     margin-bottom: 20px;
-
     display: flex;
-    align-items: center;
     justify-content: space-between;
-
-    min-height: 105px;
-
+    align-items: center;
     box-shadow: 0 3px 12px rgba(16,42,67,.04);
-    transition: transform .2s ease, box-shadow .2s ease;
-}
-
-.equipment-stat-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 5px 16px rgba(16,42,67,.08);
 }
 
 .equipment-stat-card h3 {
     color: #102a43;
-    font-size: 26px;
+    font-size: 27px;
     font-weight: 700;
     margin-bottom: 4px;
 }
@@ -342,48 +400,151 @@ ob_start();
 }
 
 .equipment-stat-icon {
-    width: 43px;
-    height: 43px;
-    min-width: 43px;
+    height: 48px;
+    width: 48px;
     border-radius: 11px;
-
     display: flex;
-    justify-content: center;
     align-items: center;
-
-    font-size: 18px;
+    justify-content: center;
+    font-size: 20px;
+    flex-shrink: 0;
 }
 
-.equipment-total-icon {
+
+/* ---------------------------------
+   SEARCH AND FILTERS
+--------------------------------- */
+.equipment-filter-toolbar {
+    width: 100%;
+    max-width: 470px;
+    margin-left: auto;
+}
+
+.equipment-filter-toolbar .form-control {
+    height: 40px;
+    font-size: 12px;
+    border-color: #dce6f0;
+    box-shadow: none;
+}
+
+.equipment-filter-toolbar .input-group-text {
+    background: #fff;
+    color: #71869d;
+    border-color: #dce6f0;
+}
+
+.equipment-filter-icon-btn {
+    width: 40px;
+    height: 40px;
+    border: 1px solid #dce6f0;
+    border-radius: 8px;
+    background: #fff;
+    color: #52677d;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.equipment-filter-icon-btn:hover,
+.equipment-filter-icon-btn[aria-expanded="true"] {
+    background: #f0f5fb;
     color: #1769aa;
-    background: #eaf2ff;
+    border-color: #b9cfe3;
 }
 
-.equipment-available-icon {
-    color: #15966b;
-    background: #e7f7ef;
+.equipment-filter-panel {
+    margin-top: 13px;
+    padding: 15px;
+    background: #f8fafc;
+    border: 1px solid #e5edf5;
+    border-radius: 9px;
 }
 
-.equipment-reserved-icon {
+.equipment-filter-panel .form-label {
+    color: #52677d;
+    font-size: 11px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.equipment-filter-panel .form-select {
+    height: 39px;
+    font-size: 12px;
+    border-color: #dce6f0;
+    box-shadow: none;
+}
+
+.equipment-filter-panel .btn {
+    height: 39px;
+    font-size: 12px;
+}
+
+
+/* ---------------------------------
+   STATUS TABS - NO SCROLLING
+--------------------------------- */
+.equipment-status-tabs {
+    display: flex;
+    align-items: center;
+    gap: 25px;
+    border-bottom: 1px solid #e9eff5;
+    margin-top: 22px;
+    overflow: visible;
+    white-space: normal;
+    flex-wrap: wrap;
+}
+
+.equipment-status-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 11px 2px;
+    margin-bottom: -1px;
+    color: #71869d;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    transition: all .2s ease;
+}
+
+.equipment-status-tab:hover {
     color: #1769aa;
-    background: #e5f1ff;
 }
 
-.equipment-unavailable-icon {
-    color: #d9822b;
-    background: #fff2e6;
+.equipment-status-tab.active {
+    color: #1769aa;
+    border-bottom-color: #1769aa;
 }
 
-.equipment-maintenance-icon {
-    color: #7952b3;
-    background: #f1eaff;
+.equipment-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 21px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 12px;
+    background: #f0f4f8;
+    color: #71869d;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.equipment-status-tab.active .equipment-tab-count {
+    background: #e8f2fc;
+    color: #1769aa;
 }
 
 
-/* EQUIPMENT TABLE */
-
+/* ---------------------------------
+   TABLE CARD
+--------------------------------- */
 .equipment-table-card {
-    background: #ffffff;
+    background: #fff;
     border: 1px solid #e9eff5;
     border-radius: 12px;
     padding: 22px;
@@ -391,33 +552,14 @@ ob_start();
 }
 
 .equipment-table-title {
-    color: #102a43;
     font-size: 16px;
     font-weight: 700;
-}
-
-.equipment-search {
-    max-width: 350px;
-}
-
-.equipment-search .form-control {
-    height: 40px;
-    font-size: 12px;
-    border-color: #dce6f0;
-    border-radius: 8px 0 0 8px;
-    box-shadow: none;
-}
-
-.equipment-search .form-control:focus {
-    border-color: #1769aa;
-}
-
-.equipment-search .btn {
-    border-radius: 0 8px 8px 0;
+    color: #102a43;
 }
 
 .equipment-table {
     margin-top: 18px;
+    width: 100%;
 }
 
 .equipment-table thead th {
@@ -433,54 +575,63 @@ ob_start();
 .equipment-table tbody td {
     padding: 13px 12px;
     vertical-align: middle;
-    color: #294766;
     font-size: 12px;
-}
-
-.equipment-table tbody tr:hover {
-    background: #f9fbfd;
+    color: #294766;
 }
 
 
-/* EQUIPMENT IMAGE */
-
-.equipment-thumb {
-    width: 48px;
-    height: 43px;
-    border-radius: 7px;
-    object-fit: cover;
+/* ---------------------------------
+   EQUIPMENT IMAGE
+--------------------------------- */
+.equipment-avatar {
+    height: 42px;
+    width: 42px;
+    flex: 0 0 42px;
+    border-radius: 8px;
     background: #eaf2f9;
-    border: 1px solid #e9eff5;
-}
-
-.equipment-placeholder {
-    width: 48px;
-    height: 43px;
-    border-radius: 7px;
-
+    color: #1769aa;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-
-    background: #eaf2f9;
-    color: #1769aa;
-    font-size: 18px;
+    margin-right: 10px;
+    overflow: hidden;
 }
 
-
-/* EQUIPMENT NAME */
+.equipment-avatar img {
+    height: 100%;
+    width: 100%;
+    object-fit: cover;
+}
 
 .equipment-name {
     color: #102a43;
     font-weight: 600;
+    font-size: 12px;
+}
+
+.equipment-description {
+    color: #8798a9;
+    font-size: 10px;
+    margin-top: 3px;
+    max-width: 230px;
 }
 
 
-/* STATUS LABELS */
+/* ---------------------------------
+   CATEGORY
+--------------------------------- */
+.equipment-category {
+    color: #52677d;
+    font-size: 12px;
+}
 
+
+/* ---------------------------------
+   STATUS BADGES
+--------------------------------- */
 .equipment-status {
     display: inline-block;
-    padding: 6px 10px;
+    padding: 6px 11px;
     border-radius: 20px;
     font-size: 10px;
     font-weight: 600;
@@ -488,98 +639,80 @@ ob_start();
 }
 
 .status-available {
-    background: #e4f5ed;
     color: #168052;
+    background: #e4f5ed;
 }
 
 .status-reserved {
-    background: #e5f1ff;
     color: #1769aa;
+    background: #e8f2fc;
 }
 
 .status-unavailable {
-    background: #fff4df;
     color: #b77908;
+    background: #fff4df;
 }
 
 .status-maintenance {
-    background: #f1eaff;
-    color: #7952b3;
+    color: #a66b00;
+    background: #fff4d6;
 }
 
 
-/* ACTION BUTTONS */
-
+/* ---------------------------------
+   ACTION BUTTONS
+--------------------------------- */
 .equipment-action {
-    width: 32px;
-    height: 32px;
-
-    border: 1px solid #e5edf5;
-    border-radius: 7px;
-
-    background: #ffffff;
-    color: #52677d;
-
     display: inline-flex;
     align-items: center;
     justify-content: center;
-
+    width: 32px;
+    height: 32px;
+    border: 1px solid #e5edf5;
+    border-radius: 7px;
+    background: #fff;
+    color: #52677d;
     text-decoration: none;
     cursor: pointer;
-
-    transition: all .2s ease;
 }
 
 .equipment-action:hover {
-    background: #f0f5fa;
+    background: #f5f8fc;
     color: #1769aa;
-    border-color: #cbddeb;
 }
 
-
-/* ACTIVATE / DEACTIVATE BUTTONS */
-
-.equipment-toggle {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-
-    border: none;
+.user-add-btn {
+    min-height: 39px;
+    padding: 9px 17px;
     border-radius: 6px;
-    padding: 7px 9px;
-
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 600;
-
-    cursor: pointer;
-    white-space: nowrap;
-    transition: all .2s ease;
+    background-color: #245f87;
+    border-color: #245f87;
 }
 
-.equipment-activate {
-    background: #e4f5ed;
-    color: #168052;
+.user-add-btn:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
 }
 
-.equipment-activate:hover {
-    background: #168052;
-    color: #ffffff;
+.equipment-action.activate {
+    color: #16834a;
 }
 
-.equipment-deactivate {
-    background: #fff0ed;
-    color: #d9534f;
+.equipment-action.deactivate {
+    color: #d64545;
 }
 
-.equipment-deactivate:hover {
-    background: #d9534f;
-    color: #ffffff;
+.equipment-action-form {
+    display: inline-block;
+    margin: 0 2px;
 }
 
 
-/* EMPTY MESSAGE */
-
+/* ---------------------------------
+   EMPTY TABLE
+--------------------------------- */
 .equipment-empty {
     text-align: center;
     padding: 45px 15px !important;
@@ -587,9 +720,20 @@ ob_start();
 }
 
 
-/* RESPONSIVE DESIGN */
+/* ---------------------------------
+   RESPONSIVE
+--------------------------------- */
+@media (max-width: 768px) {
 
-@media (max-width: 991px) {
+    .equipment-table-card {
+        padding: 15px;
+    }
+
+    .equipment-filter-toolbar {
+        max-width: 100%;
+        margin-top: 15px;
+    }
+
     .equipment-stat-card {
         padding: 15px;
     }
@@ -597,17 +741,22 @@ ob_start();
     .equipment-stat-card h3 {
         font-size: 23px;
     }
-}
 
-@media (max-width: 768px) {
-    .equipment-table-card {
-        padding: 15px;
+    .equipment-status-tabs {
+        gap: 18px;
     }
 
-    .equipment-search {
-        max-width: 100%;
-        width: 100%;
-        margin-top: 15px;
+    .equipment-status-tab {
+        font-size: 11px;
+    }
+
+    .equipment-table {
+        font-size: 11px;
+    }
+
+    .equipment-table thead th,
+    .equipment-table tbody td {
+        padding: 10px 7px;
     }
 }
 
@@ -615,45 +764,51 @@ ob_start();
 
 
 <!-- PAGE HEADING -->
-
 <div class="d-flex flex-wrap justify-content-between align-items-start mb-4">
 
     <div>
+        <h3 class="equipment-page-title">Equipment Management</h3>
 
-        <h3 class="equipment-heading">
-            Equipment Management
-        </h3>
-
-        <p class="equipment-description">
-            Add, view and manage laboratory equipment.
+        <p class="equipment-page-description">
+            View, add and manage laboratory equipment.
         </p>
-
     </div>
 
-    <a href="add.php" class="btn btn-primary">
+    <div class="d-flex align-items-center gap-2 ms-auto">
+        <a href="../dashboard.php"
+           class="btn btn-primary"
+           style="
+               background-color: #245f87;
+               border-color: #245f87;
+               border-radius: 7px;
+               font-size: 12px;
+               font-weight: 600;
+               padding: 9px 17px;
+               text-decoration: none;
+           ">
+            <i class="fas fa-home me-2"></i>
+            Home
+        </a>
 
-        <i class="fas fa-plus me-2"></i>
-        Add Equipment
-
-    </a>
+        <a href="add.php" class="btn btn-primary user-add-btn">
+            <i class="fas fa-user-plus me-2"></i>
+            Add New Equipment
+        </a>
+    </div>
 
 </div>
 
 
-<!-- SUCCESS / ERROR MESSAGE -->
-
+<!-- FLASH MESSAGE -->
 <?php if ($message): ?>
 
-    <div class="alert alert-<?= htmlspecialchars($message['type']) ?> alert-dismissible fade show">
+    <div class="alert alert-<?= $message['type'] === 'success' ? 'success' : 'danger' ?> alert-dismissible fade show">
 
         <?= htmlspecialchars($message['text']) ?>
 
-        <button
-            type="button"
-            class="btn-close"
-            data-bs-dismiss="alert"
-            aria-label="Close">
-        </button>
+        <button type="button"
+                class="btn-close"
+                data-bs-dismiss="alert"></button>
 
     </div>
 
@@ -661,68 +816,73 @@ ob_start();
 
 
 <!-- EQUIPMENT STATISTICS -->
-
 <div class="row">
 
-    <div class="col-xl col-lg-4 col-md-4 col-sm-6 col-12">
+    <div class="col-lg col-md-4 col-6">
         <div class="equipment-stat-card">
             <div>
-                <h3><?= number_format($totalEquipment) ?></h3>
+                <h3><?= number_format((int) ($stats['total'] ?? 0)) ?></h3>
                 <p>Total Equipment</p>
             </div>
-            <div class="equipment-stat-icon equipment-total-icon">
+
+            <div class="equipment-stat-icon"
+                 style="background:#eaf2ff;color:#1769aa;">
                 <i class="fas fa-microscope"></i>
             </div>
         </div>
     </div>
 
-
-    <div class="col-xl col-lg-4 col-md-4 col-sm-6 col-12">
+    <div class="col-lg col-md-4 col-6">
         <div class="equipment-stat-card">
             <div>
-                <h3><?= number_format($availableEquipment) ?></h3>
+                <h3><?= number_format((int) ($stats['available'] ?? 0)) ?></h3>
                 <p>Available</p>
             </div>
-            <div class="equipment-stat-icon equipment-available-icon">
+
+            <div class="equipment-stat-icon"
+                 style="background:#e7f7ef;color:#15966b;">
                 <i class="fas fa-check-circle"></i>
             </div>
         </div>
     </div>
 
-
-    <div class="col-xl col-lg-4 col-md-4 col-sm-6 col-12">
+    <div class="col-lg col-md-4 col-6">
         <div class="equipment-stat-card">
             <div>
-                <h3><?= number_format($reservedEquipment) ?></h3>
+                <h3><?= number_format((int) ($stats['reserved'] ?? 0)) ?></h3>
                 <p>Reserved</p>
             </div>
-            <div class="equipment-stat-icon equipment-reserved-icon">
+
+            <div class="equipment-stat-icon"
+                 style="background:#eaf2ff;color:#1769aa;">
                 <i class="fas fa-calendar-check"></i>
             </div>
         </div>
     </div>
 
-
-    <div class="col-xl col-lg-4 col-md-4 col-sm-6 col-12">
+    <div class="col-lg col-md-4 col-6">
         <div class="equipment-stat-card">
             <div>
-                <h3><?= number_format($unavailableEquipment) ?></h3>
+                <h3><?= number_format((int) ($stats['unavailable'] ?? 0)) ?></h3>
                 <p>Unavailable</p>
             </div>
-            <div class="equipment-stat-icon equipment-unavailable-icon">
+
+            <div class="equipment-stat-icon"
+                 style="background:#fff2e6;color:#d9822b;">
                 <i class="fas fa-ban"></i>
             </div>
         </div>
     </div>
 
-
-    <div class="col-xl col-lg-4 col-md-4 col-sm-6 col-12">
+    <div class="col-lg col-md-4 col-6">
         <div class="equipment-stat-card">
             <div>
-                <h3><?= number_format($maintenanceEquipment) ?></h3>
+                <h3><?= number_format((int) ($stats['maintenance'] ?? 0)) ?></h3>
                 <p>Under Maintenance</p>
             </div>
-            <div class="equipment-stat-icon equipment-maintenance-icon">
+
+            <div class="equipment-stat-icon"
+                 style="background:#fff4d6;color:#a66b00;">
                 <i class="fas fa-tools"></i>
             </div>
         </div>
@@ -731,40 +891,121 @@ ob_start();
 </div>
 
 
-<!-- REGISTERED EQUIPMENT TABLE -->
-
+<!-- EQUIPMENT TABLE CARD -->
 <div class="equipment-table-card">
 
     <div class="d-flex flex-wrap justify-content-between align-items-center">
 
         <div>
             <h5 class="equipment-table-title mb-1">
-                Registered Equipment
+                Laboratory Equipment
             </h5>
 
             <small class="text-muted">
-                Laboratory equipment records
+                Equipment details and availability
             </small>
         </div>
 
 
-        <!-- SEARCH -->
+        <!-- SEARCH AND FILTERS -->
+        <form method="GET"
+              action="manage.php"
+              class="equipment-filter-toolbar">
 
-        <form method="GET" class="equipment-search">
+            <input type="hidden"
+                   name="status"
+                   value="<?= htmlspecialchars($statusFilter) ?>">
 
-            <div class="input-group">
+            <div class="d-flex align-items-center gap-2">
 
-                <input
-                    type="text"
-                    name="search"
-                    class="form-control"
-                    placeholder="Search equipment..."
-                    value="<?= htmlspecialchars($search) ?>"
+                <div class="input-group flex-grow-1">
+
+                    <span class="input-group-text">
+                        <i class="fas fa-search"></i>
+                    </span>
+
+                    <input
+                        type="text"
+                        name="search"
+                        class="form-control"
+                        placeholder="Search equipment..."
+                        value="<?= htmlspecialchars($search) ?>"
+                        aria-label="Search equipment"
+                    >
+
+                </div>
+
+                <button
+                    type="button"
+                    class="equipment-filter-icon-btn"
+                    id="equipmentFilterToggle"
+                    aria-label="Show filters"
+                    aria-expanded="<?= $categoryFilter !== '' ? 'true' : 'false' ?>"
+                    title="Filter equipment"
                 >
-
-                <button type="submit" class="btn btn-primary">
-                    <i class="fas fa-search"></i>
+                    <i class="fas fa-sliders-h"></i>
                 </button>
+
+                <a
+                    href="manage.php"
+                    class="equipment-filter-icon-btn"
+                    aria-label="Clear search and filters"
+                    title="Clear search and filters"
+                >
+                    <i class="fas fa-redo-alt"></i>
+                </a>
+
+            </div>
+
+
+            <!-- FILTER PANEL -->
+            <div
+                class="equipment-filter-panel"
+                id="equipmentFilterPanel"
+                style="display: <?= $categoryFilter !== '' ? 'block' : 'none' ?>;"
+            >
+
+                <div class="row g-3 align-items-end">
+
+                    <div class="col-md-10">
+
+                        <label for="categoryFilter" class="form-label">
+                            Equipment Category
+                        </label>
+
+                        <select
+                            name="category"
+                            id="categoryFilter"
+                            class="form-select"
+                        >
+
+                            <option value="">All Categories</option>
+
+                            <?php foreach ($categories as $category): ?>
+
+                                <option
+                                    value="<?= htmlspecialchars($category) ?>"
+                                    <?= $categoryFilter === $category ? 'selected' : '' ?>
+                                >
+                                    <?= htmlspecialchars($category) ?>
+                                </option>
+
+                            <?php endforeach; ?>
+
+                        </select>
+
+                    </div>
+
+                    <div class="col-md-2 d-grid">
+
+                        <button type="submit" class="btn btn-primary">
+                            <i class="fas fa-filter me-1"></i>
+                            Filter
+                        </button>
+
+                    </div>
+
+                </div>
 
             </div>
 
@@ -773,21 +1014,72 @@ ob_start();
     </div>
 
 
-    <!-- EQUIPMENT TABLE -->
+    <!-- STATUS TABS -->
+    <div class="equipment-status-tabs">
 
-    <div class="table-responsive">
+        <a href="<?= htmlspecialchars(equipmentTabUrl('', $search, $categoryFilter)) ?>"
+           class="equipment-status-tab <?= $statusFilter === '' ? 'active' : '' ?>">
+
+            All
+
+            <span class="equipment-tab-count">
+                <?= number_format((int) ($tabCounts['all_count'] ?? 0)) ?>
+            </span>
+
+        </a>
+
+
+        <a href="<?= htmlspecialchars(equipmentTabUrl('Available', $search, $categoryFilter)) ?>"
+           class="equipment-status-tab <?= $statusFilter === 'Available' ? 'active' : '' ?>">
+
+            Available
+
+            <span class="equipment-tab-count">
+                <?= number_format((int) ($tabCounts['available_count'] ?? 0)) ?>
+            </span>
+
+        </a>
+
+
+        <a href="<?= htmlspecialchars(equipmentTabUrl('Unavailable', $search, $categoryFilter)) ?>"
+           class="equipment-status-tab <?= $statusFilter === 'Unavailable' ? 'active' : '' ?>">
+
+            Unavailable
+
+            <span class="equipment-tab-count">
+                <?= number_format((int) ($tabCounts['unavailable_count'] ?? 0)) ?>
+            </span>
+
+        </a>
+
+
+        <a href="<?= htmlspecialchars(equipmentTabUrl('Under Maintenance', $search, $categoryFilter)) ?>"
+           class="equipment-status-tab <?= $statusFilter === 'Under Maintenance' ? 'active' : '' ?>">
+
+            Under Maintenance
+
+            <span class="equipment-tab-count">
+                <?= number_format((int) ($tabCounts['maintenance_count'] ?? 0)) ?>
+            </span>
+
+        </a>
+
+    </div>
+
+
+    <!-- EQUIPMENT DATA TABLE -->
+    <div>
 
         <table class="table table-hover equipment-table">
 
             <thead>
 
                 <tr>
-                    <th>IMAGE</th>
                     <th>EQUIPMENT</th>
+                    <th>EQUIPMENT ID</th>
                     <th>SERIAL NUMBER</th>
                     <th>CATEGORY</th>
-                    <th>LOCATION</th>
-                    <th>STATUS</th>
+                    <th>EQUIPMENT STATUS</th>
                     <th>ACTIONS</th>
                 </tr>
 
@@ -796,263 +1088,269 @@ ob_start();
 
             <tbody>
 
-            <?php if (count($equipmentList) > 0): ?>
+                <?php if ($equipmentResult->num_rows > 0): ?>
 
-                <?php foreach ($equipmentList as $item): ?>
+                    <?php while ($equipment = $equipmentResult->fetch_assoc()): ?>
 
-                    <?php
+                        <?php
+                        $status = $equipment['AvailabilityStatus'];
 
-                    $image = $item['EquipmentImage'] ?? '';
+                        if ($status === 'Available') {
+                            $statusClass = 'status-available';
+                        } elseif ($status === 'Reserved') {
+                            $statusClass = 'status-reserved';
+                        } elseif ($status === 'Unavailable') {
+                            $statusClass = 'status-unavailable';
+                        } elseif ($status === 'Under Maintenance') {
+                            $statusClass = 'status-maintenance';
+                        } else {
+                            $statusClass = 'status-unavailable';
+                        }
 
-                    $imageFile = $image !== ''
-                        ? __DIR__ . '/../' . $image
-                        : '';
+                        $imageFile = $equipment['EquipmentImage'] ?? '';
 
-                    $imageUrl = $image !== ''
-                        ? '../' . ltrim($image, '/')
-                        : '';
+                        $imagePath = '../uploads/equipment/' .
+                            rawurlencode(basename($imageFile));
+                        ?>
 
-                    $status = $item['AvailabilityStatus'] ?? '';
+                        <tr>
 
-                    $statusClass = 'status-unavailable';
+                            <td>
 
-                    if ($status === 'Available') {
-                        $statusClass = 'status-available';
-                    } elseif ($status === 'Reserved') {
-                        $statusClass = 'status-reserved';
-                    } elseif ($status === 'Under Maintenance') {
-                        $statusClass = 'status-maintenance';
-                    }
+                                <div class="d-flex align-items-center">
 
-                    ?>
+                                    <div class="equipment-avatar">
+
+                                        <?php
+                                        $imageFullPath = __DIR__ .
+                                            '/../uploads/equipment/' .
+                                            basename($imageFile);
+                                        ?>
+
+                                        <?php if (
+                                            !empty($imageFile) &&
+                                            is_file($imageFullPath)
+                                        ): ?>
+
+                                            <img
+                                                src="<?= htmlspecialchars($imagePath) ?>"
+                                                alt="<?= htmlspecialchars($equipment['EquipmentName']) ?>"
+                                            >
+
+                                        <?php else: ?>
+
+                                            <i class="fas fa-microscope"></i>
+
+                                        <?php endif; ?>
+
+                                    </div>
+
+
+                                    <div>
+
+                                        <div class="equipment-name">
+                                            <?= htmlspecialchars($equipment['EquipmentName']) ?>
+                                        </div>
+
+                                        <?php if (!empty($equipment['Description'])): ?>
+
+                                            <div class="equipment-description">
+                                                <?= htmlspecialchars($equipment['Description']) ?>
+                                            </div>
+
+                                        <?php endif; ?>
+
+                                    </div>
+
+                                </div>
+
+                            </td>
+
+
+                            <td>
+                                <?= (int) $equipment['EquipmentId'] ?>
+                            </td>
+
+
+                            <td>
+                                <?= htmlspecialchars($equipment['SerialNumber'] ?? 'Not provided') ?>
+                            </td>
+
+
+                            <td>
+                                <span class="equipment-category">
+                                    <?= htmlspecialchars($equipment['Category'] ?? 'Not specified') ?>
+                                </span>
+                            </td>
+
+
+                            <td>
+
+                                <span class="equipment-status <?= $statusClass ?>">
+                                    <?= htmlspecialchars($status) ?>
+                                </span>
+
+                            </td>
+
+
+                            <td class="text-nowrap">
+
+                                <!-- EDIT -->
+                                <a
+                                    href="edit.php?id=<?= (int) $equipment['EquipmentId'] ?>"
+                                    class="equipment-action"
+                                    title="Edit Equipment"
+                                >
+                                    <i class="fas fa-edit"></i>
+                                </a>
+
+
+                                <!-- ACTIVATE / DEACTIVATE -->
+                                <?php if ($status === 'Available'): ?>
+
+                                    <form
+                                        method="POST"
+                                        class="equipment-action-form"
+                                        onsubmit="return confirm('Are you sure you want to deactivate this equipment?');"
+                                    >
+
+                                        <input
+                                            type="hidden"
+                                            name="csrf_token"
+                                            value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="equipment_id"
+                                            value="<?= (int) $equipment['EquipmentId'] ?>"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="action"
+                                            value="toggle_status"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="new_status"
+                                            value="Unavailable"
+                                        >
+
+                                        <button
+                                            type="submit"
+                                            class="equipment-action deactivate"
+                                            title="Deactivate Equipment"
+                                        >
+                                            <i class="fas fa-toggle-on"></i>
+                                        </button>
+
+                                    </form>
+
+                                <?php elseif ($status === 'Unavailable'): ?>
+
+                                    <form
+                                        method="POST"
+                                        class="equipment-action-form"
+                                        onsubmit="return confirm('Are you sure you want to activate this equipment?');"
+                                    >
+
+                                        <input
+                                            type="hidden"
+                                            name="csrf_token"
+                                            value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="equipment_id"
+                                            value="<?= (int) $equipment['EquipmentId'] ?>"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="action"
+                                            value="toggle_status"
+                                        >
+
+                                        <input
+                                            type="hidden"
+                                            name="new_status"
+                                            value="Available"
+                                        >
+
+                                        <button
+                                            type="submit"
+                                            class="equipment-action activate"
+                                            title="Activate Equipment"
+                                        >
+                                            <i class="fas fa-toggle-off"></i>
+                                        </button>
+
+                                    </form>
+
+                                <?php endif; ?>
+
+
+                                <!-- DELETE -->
+                                <form
+                                    method="POST"
+                                    class="equipment-action-form"
+                                    onsubmit="return confirm('Are you sure you want to permanently delete this equipment?');"
+                                >
+
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
+                                    >
+
+                                    <input
+                                        type="hidden"
+                                        name="equipment_id"
+                                        value="<?= (int) $equipment['EquipmentId'] ?>"
+                                    >
+
+                                    <input
+                                        type="hidden"
+                                        name="action"
+                                        value="delete"
+                                    >
+
+                                    <button
+                                        type="submit"
+                                        class="equipment-action"
+                                        title="Delete Equipment"
+                                    >
+                                        <i class="fas fa-trash-alt"></i>
+                                    </button>
+
+                                </form>
+
+                            </td>
+
+                        </tr>
+
+                    <?php endwhile; ?>
+
+                <?php else: ?>
 
                     <tr>
 
-                        <!-- IMAGE -->
+                        <td colspan="6" class="equipment-empty">
 
-                        <td>
+                            <i class="fas fa-microscope fa-2x mb-3"></i>
 
-                            <?php if ($imageFile !== '' && is_file($imageFile)): ?>
+                            <br>
 
-                                <img
-                                    src="<?= htmlspecialchars($imageUrl) ?>"
-                                    class="equipment-thumb"
-                                    alt="Equipment"
-                                >
-
-                            <?php else: ?>
-
-                                <span class="equipment-placeholder">
-                                    <i class="fas fa-microscope"></i>
-                                </span>
-
-                            <?php endif; ?>
-
-                        </td>
-
-
-                        <!-- EQUIPMENT NAME -->
-
-                        <td>
-
-                            <div class="equipment-name">
-                                <?= htmlspecialchars($item['EquipmentName']) ?>
-                            </div>
-
-                            <small class="text-muted">
-                                ID: #<?= (int)$item['EquipmentId'] ?>
-                            </small>
-
-                        </td>
-
-
-                        <!-- SERIAL NUMBER -->
-
-                        <td>
-                            <?= htmlspecialchars($item['SerialNumber']) ?>
-                        </td>
-
-
-                        <!-- CATEGORY -->
-
-                        <td>
-                            <?= htmlspecialchars($item['Category']) ?>
-                        </td>
-
-
-                        <!-- LOCATION -->
-
-                        <td>
-                            <?= htmlspecialchars($item['Location']) ?>
-                        </td>
-
-
-                        <!-- STATUS -->
-
-                        <td>
-
-                            <span class="equipment-status <?= $statusClass ?>">
-                                <?= htmlspecialchars($status) ?>
-                            </span>
-
-                        </td>
-
-
-                        <!-- ACTIONS -->
-
-                        <td class="text-nowrap">
-
-                            <!-- EDIT -->
-
-                            <a
-                                href="edit.php?id=<?= (int)$item['EquipmentId'] ?>"
-                                class="equipment-action"
-                                title="Edit Equipment"
-                            >
-                                <i class="fas fa-edit"></i>
-                            </a>
-
-
-                            <!-- ACTIVATE / DEACTIVATE -->
-
-                            <?php if ($status === 'Available'): ?>
-
-                                <form
-                                    method="POST"
-                                    style="display:inline-block;"
-                                    onsubmit="return confirm('Are you sure you want to deactivate this equipment? It will no longer be available for reservation.');"
-                                >
-
-                                    <input
-                                        type="hidden"
-                                        name="csrf_token"
-                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
-                                    >
-
-                                    <input
-                                        type="hidden"
-                                        name="equipment_id"
-                                        value="<?= (int)$item['EquipmentId'] ?>"
-                                    >
-
-                                    <input
-                                        type="hidden"
-                                        name="action"
-                                        value="deactivate"
-                                    >
-
-                                    <button
-                                        type="submit"
-                                        class="equipment-toggle equipment-deactivate"
-                                        title="Deactivate Equipment"
-                                    >
-                                        <i class="fas fa-toggle-on"></i>
-                                        Deactivate
-                                    </button>
-
-                                </form>
-
-
-                            <?php elseif ($status === 'Unavailable'): ?>
-
-                                <form
-                                    method="POST"
-                                    style="display:inline-block;"
-                                    onsubmit="return confirm('Are you sure you want to activate this equipment? It will become available for reservation.');"
-                                >
-
-                                    <input
-                                        type="hidden"
-                                        name="csrf_token"
-                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
-                                    >
-
-                                    <input
-                                        type="hidden"
-                                        name="equipment_id"
-                                        value="<?= (int)$item['EquipmentId'] ?>"
-                                    >
-
-                                    <input
-                                        type="hidden"
-                                        name="action"
-                                        value="activate"
-                                    >
-
-                                    <button
-                                        type="submit"
-                                        class="equipment-toggle equipment-activate"
-                                        title="Activate Equipment"
-                                    >
-                                        <i class="fas fa-toggle-off"></i>
-                                        Activate
-                                    </button>
-
-                                </form>
-
-                            <?php endif; ?>
-
-
-                            <!-- DELETE -->
-
-                            <form
-                                method="POST"
-                                style="display:inline-block;"
-                                onsubmit="return confirm('Are you sure you want to delete this equipment?');"
-                            >
-
-                                <input
-                                    type="hidden"
-                                    name="csrf_token"
-                                    value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
-                                >
-
-                                <input
-                                    type="hidden"
-                                    name="equipment_id"
-                                    value="<?= (int)$item['EquipmentId'] ?>"
-                                >
-
-                                <input
-                                    type="hidden"
-                                    name="action"
-                                    value="delete"
-                                >
-
-                                <button
-                                    type="submit"
-                                    class="equipment-action"
-                                    title="Delete Equipment"
-                                >
-                                    <i class="fas fa-trash-alt"></i>
-                                </button>
-
-                            </form>
+                            No equipment found.
 
                         </td>
 
                     </tr>
 
-                <?php endforeach; ?>
-
-
-            <?php else: ?>
-
-                <tr>
-
-                    <td colspan="7" class="equipment-empty">
-
-                        <i class="fas fa-microscope fa-2x mb-3"></i>
-
-                        <br>
-
-                        No equipment found.
-
-                    </td>
-
-                </tr>
-
-            <?php endif; ?>
+                <?php endif; ?>
 
             </tbody>
 
@@ -1063,10 +1361,59 @@ ob_start();
 </div>
 
 
+<!-- FILTER PANEL SCRIPT -->
+<script>
+
+// Automatically dismiss success messages after 2 seconds
+setTimeout(function () {
+
+    const alerts = document.querySelectorAll('.alert-success');
+
+    alerts.forEach(function (alert) {
+
+        alert.style.transition = 'opacity 0.5s ease';
+        alert.style.opacity = '0';
+
+        setTimeout(function () {
+            alert.remove();
+        }, 500);
+
+    });
+
+}, 2000);
+
+
+document.addEventListener('DOMContentLoaded', function () {
+
+    const filterToggle = document.getElementById('equipmentFilterToggle');
+    const filterPanel = document.getElementById('equipmentFilterPanel');
+
+    if (filterToggle && filterPanel) {
+
+        filterToggle.addEventListener('click', function () {
+
+            const isHidden = filterPanel.style.display === 'none';
+
+            filterPanel.style.display = isHidden ? 'block' : 'none';
+
+            filterToggle.setAttribute(
+                'aria-expanded',
+                isHidden ? 'true' : 'false'
+            );
+
+        });
+
+    }
+
+});
+
+</script>
+
+
 <?php
+$stmt->close();
 
 $content = ob_get_clean();
 
 include __DIR__ . '/../layouts.php';
-
 ?>

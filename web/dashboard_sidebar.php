@@ -26,7 +26,6 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             <span>Browse Equipment</span>
         </a>
 
-       
         <!-- My Reservations -->
         <a href="my_reservations.php"
            class="sidebar-link <?= $currentPage == 'my_reservations.php' ? 'active' : ''; ?>">
@@ -48,18 +47,11 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             <span>Returns & Overdue</span>
         </a>
 
-        <!-- Notifications -->
-        <a href="notifications.php"
-           class="sidebar-link <?= $currentPage == 'notifications.php' ? 'active' : ''; ?>">
-            <i class="bi bi-bell"></i>
-            <span>Notifications</span>
-        </a>
-
-        <!-- Profile -->
-        <a href="profile.php"
-           class="sidebar-link <?= $currentPage == 'profile.php' ? 'active' : ''; ?>">
-            <i class="bi bi-person"></i>
-            <span>My Profile</span>
+        <!-- Fine Management -->
+        <a href="fine_management.php"
+           class="sidebar-link <?= $currentPage == 'fine_management.php' ? 'active' : ''; ?>">
+            <i class="bi bi-cash-coin"></i>
+            <span>Fine Management</span>
         </a>
 
         <!-- Guidelines -->

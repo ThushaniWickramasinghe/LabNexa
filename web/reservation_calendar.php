@@ -1,6 +1,15 @@
 
 <?php
-session_start();
+/**
+ * LabNexa - Reservation Calendar
+ * Displays reservations except Cancelled and Rejected.
+ */
+
+date_default_timezone_set('Asia/Colombo');
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
 if (!isset($_SESSION['USERID'])) {
     header("Location: login.php");
@@ -11,129 +20,80 @@ require_once '../function.php';
 
 $db = dbConn();
 
-// Selected month
-$monthInput = $_GET['month'] ?? date('Y-m');
-
-if (!preg_match('/^\d{4}-\d{2}$/', $monthInput)) {
-    $monthInput = date('Y-m');
+if (!$db || !($db instanceof mysqli) || $db->connect_error) {
+    die("Database connection failed.");
 }
 
-$selectedMonth = DateTime::createFromFormat('!Y-m', $monthInput);
+$userId = (int)$_SESSION['USERID'];
 
-if (!$selectedMonth || $selectedMonth->format('Y-m') !== $monthInput) {
-    $selectedMonth = new DateTime('first day of this month');
+/* =====================================================
+   MONTH SELECTION AND VALIDATION
+===================================================== */
+
+$selectedMonth = $_GET['month'] ?? date('Y-m');
+
+if (!preg_match('/^\d{4}-\d{2}$/', $selectedMonth)) {
+    $selectedMonth = date('Y-m');
 }
 
-$monthStart = $selectedMonth->format('Y-m-01');
-$monthEnd = $selectedMonth->format('Y-m-t');
+try {
+    $monthDate = DateTime::createFromFormat('!Y-m', $selectedMonth);
 
-$monthName = $selectedMonth->format('F Y');
+    if (!$monthDate || $monthDate->format('Y-m') !== $selectedMonth) {
+        $monthDate = new DateTime('first day of this month');
+    }
+} catch (Exception $e) {
+    $monthDate = new DateTime('first day of this month');
+}
 
-$previousMonth = (clone $selectedMonth)
+$monthStart = $monthDate->format('Y-m-01');
+$monthEnd = $monthDate->format('Y-m-t');
+$monthName = $monthDate->format('F Y');
+
+$previousMonth = (clone $monthDate)
     ->modify('-1 month')
     ->format('Y-m');
 
-$nextMonth = (clone $selectedMonth)
+$nextMonth = (clone $monthDate)
     ->modify('+1 month')
     ->format('Y-m');
 
-// Retrieve reservations that overlap the selected month
-$sql = "
-    SELECT
-        r.ReservationId,
-        r.StartDate,
-        r.EndDate,
-        r.Status,
-        e.EquipmentName,
-        e.SerialNumber,
-        u.FirstName,
-        u.LastName
-    FROM reservations r
-    INNER JOIN equipment e
-        ON r.EquipmentId = e.EquipmentId
-    INNER JOIN users u
-        ON r.UserId = u.UserId
-    WHERE r.StartDate <= ?
-      AND r.EndDate >= ?
-      AND r.Status NOT IN ('Rejected', 'Cancelled')
-    ORDER BY r.StartDate ASC
-";
-
-$stmt = $db->prepare($sql);
-$stmt->bind_param("ss", $monthEnd, $monthStart);
-$stmt->execute();
-
-$result = $stmt->get_result();
-
-$reservations = [];
-
-while ($row = $result->fetch_assoc()) {
-    $reservations[] = $row;
-}
-
-$stmt->close();
-
-// Group reservations by calendar date
-$calendarEvents = [];
-
-foreach ($reservations as $reservation) {
-
-    $eventStart = new DateTime($reservation['StartDate']);
-    $eventEnd = new DateTime($reservation['EndDate']);
-
-    // Limit displayed dates to the selected month
-    $currentDate = clone $eventStart;
-
-    if ($currentDate < new DateTime($monthStart)) {
-        $currentDate = new DateTime($monthStart);
-    }
-
-    $lastDate = clone $eventEnd;
-
-    if ($lastDate > new DateTime($monthEnd)) {
-        $lastDate = new DateTime($monthEnd);
-    }
-
-    while ($currentDate <= $lastDate) {
-
-        $dateKey = $currentDate->format('Y-m-d');
-
-        $calendarEvents[$dateKey][] = $reservation;
-
-        $currentDate->modify('+1 day');
-    }
-}
-
-// Calendar layout: Monday to Sunday
-$firstDay = (clone $selectedMonth)->modify('first day of this month');
-$daysInMonth = (int)$selectedMonth->format('t');
-
-// PHP: Sunday = 0. Convert to Monday = 0.
-$startingDay = ((int)$firstDay->format('w') + 6) % 7;
-
-$totalCells = $startingDay + $daysInMonth;
-$totalWeeks = (int)ceil($totalCells / 7);
-
 $today = date('Y-m-d');
+
+/* =====================================================
+   HELPER FUNCTION
+===================================================== */
 
 function e($value)
 {
-    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
+    return htmlspecialchars(
+        (string)($value ?? ''),
+        ENT_QUOTES,
+        'UTF-8'
+    );
 }
+
+/* =====================================================
+   RESERVATION STATUS CLASS
+===================================================== */
 
 function getCalendarStatusClass($status)
 {
-    switch ($status) {
-        case 'Approved':
-            return 'event-approved';
+    switch (strtolower(trim((string)$status))) {
 
-        case 'Pending':
+        case 'pending':
             return 'event-pending';
 
-        case 'Overdue':
+        case 'approved':
+            return 'event-approved';
+
+        case 'handed over':
+            return 'event-handed-over';
+
+        case 'overdue':
             return 'event-overdue';
 
-        case 'Returned':
+        case 'returned':
             return 'event-returned';
 
         default:
@@ -141,490 +101,967 @@ function getCalendarStatusClass($status)
     }
 }
 
+/* =====================================================
+   FETCH RESERVATIONS FOR SELECTED MONTH
+
+   Cancelled and Rejected reservations are excluded.
+===================================================== */
+
+$reservations = [];
+$calendarEvents = [];
+$errorMessage = '';
+
+$sql = "
+    SELECT
+        r.ReservationId,
+        r.UserId,
+        r.EquipmentId,
+        r.ReservationDate,
+        r.StartDate,
+        r.PickupTime,
+        r.EndDate,
+        r.ReturnTime,
+        r.Purpose,
+        CASE
+            WHEN TRIM(r.Status) IN ('Handed Over', 'Overdue')
+             AND r.ActualReturnDate IS NULL
+             AND r.ActualHandoverDate IS NOT NULL
+             AND TIMESTAMP(r.EndDate, COALESCE(TIME(r.ReturnTime), '23:59:59')) < NOW()
+            THEN 'Overdue'
+            WHEN TRIM(r.Status) = 'Overdue' AND r.ActualReturnDate IS NULL THEN 'Overdue'
+            ELSE TRIM(r.Status)
+        END AS Status,
+        r.RequestedAt,
+        r.ApprovedAt,
+        r.ActualHandoverDate,
+        r.ActualReturnDate,
+
+        COALESCE(
+            e.EquipmentName,
+            CONCAT('Equipment #', r.EquipmentId)
+        ) AS EquipmentName,
+
+        e.SerialNumber,
+        u.FirstName,
+        u.LastName
+
+    FROM reservations r
+
+    LEFT JOIN equipment e
+        ON r.EquipmentId = e.EquipmentId
+
+    LEFT JOIN users u
+        ON r.UserId = u.UserId
+
+    WHERE r.UserId = ?
+      AND r.StartDate <= ?
+      AND r.EndDate >= ?
+      AND LOWER(TRIM(r.Status)) NOT IN ('cancelled', 'rejected')
+
+    ORDER BY r.StartDate ASC, r.PickupTime ASC
+";
+
+$stmt = $db->prepare($sql);
+
+if (!$stmt) {
+
+    $errorMessage = "Unable to prepare the reservation query.";
+
+} else {
+
+    $stmt->bind_param(
+        "iss",
+        $userId,
+        $monthEnd,
+        $monthStart
+    );
+
+    if (!$stmt->execute()) {
+
+        $errorMessage = "Unable to retrieve reservations.";
+
+    } else {
+
+        $result = $stmt->get_result();
+
+        while ($row = $result->fetch_assoc()) {
+            $reservations[] = $row;
+        }
+    }
+
+    $stmt->close();
+}
+
+/* =====================================================
+   GROUP RESERVATIONS BY CALENDAR DATE
+===================================================== */
+
+foreach ($reservations as $reservation) {
+
+    $startDate = $reservation['StartDate'];
+    $endDate = $reservation['EndDate'];
+
+    if (
+        empty($startDate) ||
+        empty($endDate) ||
+        strtotime($startDate) === false ||
+        strtotime($endDate) === false
+    ) {
+        continue;
+    }
+
+    $displayStart = new DateTime(
+        max($startDate, $monthStart)
+    );
+
+    $displayEnd = new DateTime(
+        min($endDate, $monthEnd)
+    );
+
+    while ($displayStart <= $displayEnd) {
+
+        $dateKey = $displayStart->format('Y-m-d');
+
+        $calendarEvents[$dateKey][] = $reservation;
+
+        $displayStart->modify('+1 day');
+    }
+}
+
+/* =====================================================
+   CALENDAR GRID SETTINGS
+   Monday to Sunday
+===================================================== */
+
+$firstDayOfMonth = (int)$monthDate->format('N');
+$daysInMonth = (int)$monthDate->format('t');
+
+$previousDays = $firstDayOfMonth - 1;
+
+$totalCells = $previousDays + $daysInMonth;
+$totalRows = (int)ceil($totalCells / 7);
+$totalCells = $totalRows * 7;
+
 include 'dashboard_header.php';
 include 'dashboard_sidebar.php';
 ?>
 
 <style>
-    .schedule-page {
-        padding: 25px;
+
+/* =====================================================
+   PAGE LAYOUT
+===================================================== */
+
+.calendar-page {
+    padding: 5px 2px 2px;
+    min-height: 80vh;
+    background: #f4f7fb;
+}
+
+/* =====================================================
+   PAGE BANNER - MATCHING MY RESERVATIONS PAGE
+===================================================== */
+
+.calendar-banner {
+    background: linear-gradient(120deg, #102b50 0%, #174b7d 100%);
+    color: #ffffff;
+    border-radius: 14px;
+    padding: 27px 30px;
+    margin-top: 0;
+    margin-bottom: 25px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    box-shadow: 0 5px 16px rgba(16, 43, 80, .13);
+}
+
+.banner-content {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+}
+
+.banner-title-area {
+    display: flex;
+    align-items: center;
+    gap: 17px;
+    min-width: 0;
+}
+
+.banner-icon {
+    width: 58px;
+    height: 58px;
+    min-width: 58px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, .16);
+    border: 1px solid rgba(255, 255, 255, .30);
+    border-radius: 14px;
+    color: #ffffff;
+    font-size: 25px;
+}
+
+.banner-text {
+    min-width: 0;
+}
+
+.banner-title-area h2 {
+    color: #ffffff;
+    font-size: 25px;
+    font-weight: 700;
+    letter-spacing: -.3px;
+    margin: 0 0 6px;
+}
+
+.banner-title-area p {
+    color: #d6e5f4;
+    font-size: 13px;
+    margin: 0;
+    line-height: 1.6;
+    max-width: 570px;
+}
+
+.banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.banner-action-btn {
+    min-height: 42px;
+    padding: 10px 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none !important;
+    transition: all .2s ease;
+    white-space: nowrap;
+}
+
+.banner-back-btn {
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, .45);
+    background: rgba(255, 255, 255, .08);
+}
+
+.banner-back-btn:hover {
+    color: #102b50 !important;
+    background: #ffffff;
+    border-color: #ffffff;
+    transform: translateY(-2px);
+}
+
+.banner-home-btn {
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, .16);
+    border: 1px solid rgba(255, 255, 255, .35);
+}
+
+.banner-home-btn:hover {
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, .14);
+    border-color: rgba(255, 255, 255, .35);
+}
+
+/* =====================================================
+   CALENDAR CONTAINER
+===================================================== */
+
+.calendar-card {
+    background: #ffffff;
+    border-radius: 13px;
+    padding: 22px;
+    box-shadow: 0 3px 15px rgba(16,42,67,.05);
+    border: 1px solid #e8eef4;
+}
+
+.calendar-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 15px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
+}
+
+.calendar-toolbar h3 {
+    font-size: 21px;
+    font-weight: 700;
+    color: #102a43;
+    margin: 0;
+}
+
+.month-navigation {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.month-navigation a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid #dce4ec;
+    border-radius: 7px;
+    text-decoration: none;
+    color: #1769aa;
+    font-size: 13px;
+    font-weight: 600;
+    background: #ffffff;
+    transition: all .2s ease;
+}
+
+.month-navigation a:hover {
+    background: #edf5fc;
+    border-color: #1769aa;
+}
+
+.month-navigation .today-btn {
+    background: #1769aa;
+    color: #ffffff;
+    border-color: #1769aa;
+}
+
+/* =====================================================
+   CALENDAR GRID
+===================================================== */
+
+.calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    border-top: 1px solid #e5eaf0;
+    border-left: 1px solid #e5eaf0;
+}
+
+.calendar-day-heading {
+    background: #f0f4f8;
+    color: #34495e;
+    text-align: center;
+    padding: 13px 5px;
+    font-size: 12px;
+    font-weight: 700;
+    border-right: 1px solid #e5eaf0;
+    border-bottom: 1px solid #e5eaf0;
+}
+
+.calendar-day {
+    min-height: 125px;
+    padding: 8px;
+    border-right: 1px solid #e5eaf0;
+    border-bottom: 1px solid #e5eaf0;
+    background: #ffffff;
+    overflow: hidden;
+}
+
+.calendar-day.empty-day {
+    background: #f8fafc;
+}
+
+.calendar-day.today {
+    background: #f0f7ff;
+}
+
+.day-number {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 8px;
+}
+
+.day-number span {
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #526477;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.calendar-day.today .day-number span {
+    background: #1769aa;
+    color: #ffffff;
+}
+
+/* =====================================================
+   RESERVATION EVENTS
+===================================================== */
+
+.calendar-event {
+    display: block;
+    padding: 7px 8px;
+    margin-bottom: 6px;
+    border-left: 3px solid;
+    border-radius: 5px;
+    text-decoration: none;
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.calendar-event:hover {
+    filter: brightness(.97);
+    text-decoration: none;
+}
+
+.calendar-event strong {
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    margin-bottom: 3px;
+}
+
+.calendar-event small {
+    display: block;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+/* Pending */
+
+.event-pending {
+    background: #fff2df;
+    color: #b87512;
+    border-color: #d98719;
+}
+
+/* Approved */
+
+.event-approved {
+    background: #e7f7ef;
+    color: #16834a;
+    border-color: #16834a;
+}
+
+/* Handed Over */
+
+.event-handed-over {
+    background: #eaf2ff;
+    color: #1769aa;
+    border-color: #1769aa;
+}
+
+/* Overdue */
+
+.event-overdue {
+    background: #fdecec;
+    color: #c0392b;
+    border-color: #c0392b;
+}
+
+/* Returned */
+
+.event-returned {
+    background: #eaf2f9;
+    color: #1769aa;
+    border-color: #1769aa;
+}
+
+.event-default {
+    background: #f1f3f5;
+    color: #495057;
+    border-color: #8995a1;
+}
+
+/* =====================================================
+   LEGEND
+===================================================== */
+
+.calendar-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid #e8edf3;
+}
+
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: #526477;
+    font-weight: 600;
+}
+
+.legend-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    display: inline-block;
+}
+
+.dot-pending {
+    background: #d98719;
+}
+
+.dot-approved {
+    background: #16834a;
+}
+
+.dot-handed-over {
+    background: #1769aa;
+}
+
+.dot-overdue {
+    background: #c0392b;
+}
+
+.dot-returned {
+    background: #1769aa;
+}
+
+/* =====================================================
+   SUMMARY AND EMPTY STATE
+===================================================== */
+
+.calendar-summary {
+    margin-top: 17px;
+    color: #68798a;
+    font-size: 13px;
+}
+
+.calendar-summary strong {
+    color: #1769aa;
+}
+
+.empty-calendar {
+    text-align: center;
+    padding: 55px 20px;
+    color: #718096;
+}
+
+.empty-calendar i {
+    font-size: 42px;
+    color: #b7c5d3;
+    margin-bottom: 15px;
+}
+
+.empty-calendar h4 {
+    color: #34495e;
+    font-size: 18px;
+    font-weight: 700;
+    margin-bottom: 8px;
+}
+
+.empty-calendar p {
+    font-size: 13px;
+    margin: 0;
+}
+
+.calendar-error {
+    padding: 14px 17px;
+    border-radius: 7px;
+    background: #fff0f0;
+    color: #b83232;
+    margin-bottom: 18px;
+    font-size: 13px;
+}
+
+/* =====================================================
+   RESPONSIVE DESIGN
+===================================================== */
+
+@media (max-width: 992px) {
+
+    .calendar-day {
+        min-height: 110px;
+        padding: 5px;
     }
 
-    .schedule-heading {
-        margin-bottom: 25px;
+    .calendar-event {
+        padding: 5px;
+    }
+}
+
+@media (max-width: 768px) {
+
+    .calendar-page {
+        padding: 15px 16px 25px;
     }
 
-    .schedule-heading h2 {
-        color: #102a43;
-        font-size: 27px;
-        font-weight: 700;
-        margin-bottom: 7px;
+    .calendar-banner {
+        padding: 23px 21px;
     }
 
-    .schedule-heading p {
-        color: #71869d;
-        margin: 0;
+    .banner-content {
+        align-items: flex-start;
+        flex-direction: column;
     }
 
-    /* Calendar container */
-    .calendar-container {
-        background: #ffffff;
-        border: 1px solid #e8eef4;
-        border-radius: 14px;
-        padding: 22px;
-        box-shadow: 0 3px 15px rgba(16, 42, 67, 0.05);
+    .banner-title-area {
+        align-items: flex-start;
+    }
+
+    .banner-title-area h2 {
+        font-size: 21px;
+    }
+
+    .banner-title-area p {
+        font-size: 12px;
+    }
+
+    .banner-icon {
+        width: 48px;
+        height: 48px;
+        min-width: 48px;
+        font-size: 22px;
+    }
+
+    .banner-actions {
+        width: 100%;
+    }
+
+    .banner-action-btn {
+        flex: 1;
+    }
+
+    .calendar-card {
+        padding: 12px;
+        overflow-x: auto;
+    }
+
+    .calendar-grid {
+        min-width: 650px;
     }
 
     .calendar-toolbar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 22px;
-        gap: 15px;
-        flex-wrap: wrap;
+        align-items: flex-start;
     }
 
     .calendar-toolbar h3 {
-        color: #102a43;
+        font-size: 18px;
+    }
+
+    .calendar-legend {
+        gap: 12px;
+    }
+}
+
+@media (max-width: 420px) {
+
+    .banner-title-area {
+        gap: 12px;
+    }
+
+    .banner-title-area h2 {
+        font-size: 18px;
+    }
+
+    .banner-title-area p {
+        font-size: 12px;
+    }
+
+    .banner-icon {
+        width: 46px;
+        height: 46px;
+        min-width: 46px;
         font-size: 21px;
-        font-weight: 700;
-        margin: 0;
     }
 
-    .calendar-navigation {
-        display: flex;
-        align-items: center;
-        gap: 9px;
+    .banner-action-btn {
+        padding: 9px 10px;
+        font-size: 12px;
     }
 
-    .calendar-navigation a {
-        display: inline-flex;
-        justify-content: center;
-        align-items: center;
-        width: 37px;
-        height: 37px;
-        border: 1px solid #dce5ed;
-        border-radius: 8px;
-        color: #1769aa;
-        text-decoration: none;
+    .calendar-toolbar h3 {
         font-size: 17px;
     }
 
-    .calendar-navigation a:hover {
-        background: #eaf2f9;
+    .month-navigation a {
+        padding: 0 9px;
+        font-size: 11px;
     }
+}
 
-    .today-button {
-        padding: 8px 13px;
-        background: #eaf2f9;
-        color: #1769aa !important;
-        font-size: 12px !important;
-        font-weight: 600;
-        width: auto !important;
-    }
-
-    /* Calendar grid */
-    .calendar-grid {
-        display: grid;
-        grid-template-columns: repeat(7, minmax(0, 1fr));
-        border-top: 1px solid #e8eef4;
-        border-left: 1px solid #e8eef4;
-    }
-
-    .calendar-weekday {
-        background: #f3f7fb;
-        color: #536b82;
-        font-size: 12px;
-        font-weight: 700;
-        text-align: center;
-        padding: 13px 5px;
-        border-right: 1px solid #e8eef4;
-        border-bottom: 1px solid #e8eef4;
-    }
-
-    .calendar-day {
-        min-height: 145px;
-        padding: 9px;
-        background: #ffffff;
-        border-right: 1px solid #e8eef4;
-        border-bottom: 1px solid #e8eef4;
-        min-width: 0;
-    }
-
-    .calendar-day.empty {
-        background: #f8fafc;
-    }
-
-    .calendar-day.today {
-        background: #f0f7ff;
-    }
-
-    .calendar-date-number {
-        font-size: 13px;
-        font-weight: 700;
-        color: #536b82;
-        margin-bottom: 8px;
-    }
-
-    .calendar-day.today .calendar-date-number {
-        background: #1769aa;
-        color: #ffffff;
-        width: 26px;
-        height: 26px;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        border-radius: 50%;
-    }
-
-    /* Reservation events */
-    .calendar-event {
-        display: block;
-        padding: 6px 7px;
-        margin-bottom: 5px;
-        border-radius: 5px;
-        font-size: 10px;
-        line-height: 1.4;
-        text-decoration: none;
-        overflow-wrap: anywhere;
-        border-left: 3px solid;
-    }
-
-    .calendar-event strong {
-        display: block;
-        font-size: 10px;
-        margin-bottom: 2px;
-    }
-
-    .calendar-event small {
-        font-size: 9px;
-        opacity: 0.85;
-    }
-
-    .event-approved {
-        background: #e7f7ef;
-        color: #16834a;
-        border-color: #16834a;
-    }
-
-    .event-pending {
-        background: #fff2df;
-        color: #b87512;
-        border-color: #d98719;
-    }
-
-    .event-overdue {
-        background: #fdecec;
-        color: #c0392b;
-        border-color: #c0392b;
-    }
-
-    .event-returned {
-        background: #eaf2f9;
-        color: #1769aa;
-        border-color: #1769aa;
-    }
-
-    .event-default {
-        background: #edf0f3;
-        color: #596b7c;
-        border-color: #71869d;
-    }
-
-    /* Legend */
-    .calendar-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 18px;
-        margin-top: 20px;
-        padding-top: 17px;
-        border-top: 1px solid #edf1f5;
-    }
-
-    .legend-item {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        color: #536b82;
-        font-size: 12px;
-    }
-
-    .legend-dot {
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-    }
-
-    .dot-approved {
-        background: #16834a;
-    }
-
-    .dot-pending {
-        background: #d98719;
-    }
-
-    .dot-overdue {
-        background: #c0392b;
-    }
-
-    .dot-returned {
-        background: #1769aa;
-    }
-
-    /* Summary */
-    .schedule-summary {
-        margin-top: 22px;
-        background: #f3f7fb;
-        padding: 17px;
-        border-radius: 10px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 10px;
-    }
-
-    .schedule-summary p {
-        color: #536b82;
-        margin: 0;
-        font-size: 13px;
-    }
-
-    .schedule-summary strong {
-        color: #102a43;
-    }
-
-    .no-events {
-        background: #ffffff;
-        border: 1px solid #e8eef4;
-        border-radius: 12px;
-        padding: 45px 20px;
-        text-align: center;
-        margin-top: 20px;
-    }
-
-    .no-events i {
-        color: #9aafc1;
-        font-size: 45px;
-        margin-bottom: 12px;
-    }
-
-    .no-events h5 {
-        color: #102a43;
-        font-weight: 700;
-    }
-
-    .no-events p {
-        color: #71869d;
-        font-size: 13px;
-    }
-
-    @media (max-width: 900px) {
-        .calendar-day {
-            min-height: 110px;
-            padding: 5px;
-        }
-
-        .calendar-event {
-            padding: 4px;
-        }
-
-        .calendar-event strong {
-            font-size: 9px;
-        }
-
-        .calendar-event small {
-            display: none;
-        }
-    }
-
-    @media (max-width: 600px) {
-        .schedule-page {
-            padding: 12px;
-        }
-
-        .calendar-container {
-            padding: 10px;
-            overflow-x: auto;
-        }
-
-        .calendar-grid {
-            min-width: 650px;
-        }
-
-        .calendar-day {
-            min-height: 100px;
-        }
-
-        .calendar-toolbar h3 {
-            font-size: 18px;
-        }
-    }
 </style>
 
-<div class="schedule-page">
+<div class="calendar-page">
 
-    <div class="schedule-heading">
-        <h2>Usage Schedule</h2>
-        <p>View the laboratory equipment reservation schedule and usage dates.</p>
-    </div>
+    <!-- PAGE BANNER - MATCHING MY RESERVATIONS -->
 
-    <div class="calendar-container">
+    <div class="calendar-banner">
 
-        <!-- Calendar toolbar -->
-        <div class="calendar-toolbar">
+        <div class="banner-content">
 
-            <h3>
-                <i class="bi bi-calendar3 me-2"></i>
-                <?= e($monthName); ?>
-            </h3>
+            <div class="banner-title-area">
 
-            <div class="calendar-navigation">
+                <div class="banner-icon">
+                    <i class="bi bi-calendar2-check"></i>
+                </div>
 
-                <a href="reservation_calendar.php?month=<?= e($previousMonth); ?>"
-                   aria-label="Previous month">
-                    <i class="bi bi-chevron-left"></i>
+                <div class="banner-text">
+
+                    <h2>Usage Schedule</h2>
+
+                    <p>
+                        View your equipment reservation schedule,
+                        track booking dates, and check the status
+                        of your laboratory equipment reservations.
+                    </p>
+
+                </div>
+
+            </div>
+
+            <div class="banner-actions">
+
+                <a href="javascript:void(0)"
+                   class="banner-action-btn banner-back-btn"
+                   onclick="if (history.length > 1) { history.back(); } else { window.location.href='user_dashboard.php'; }">
+
+                    <i class="bi bi-arrow-left"></i>
+                    Back
+
                 </a>
 
-                <a href="reservation_calendar.php?month=<?= e(date('Y-m')); ?>"
-                   class="today-button">
-                    Current Month
-                </a>
+                <a href="user_dashboard.php"
+                   class="banner-action-btn banner-home-btn">
 
-                <a href="reservation_calendar.php?month=<?= e($nextMonth); ?>"
-                   aria-label="Next month">
-                    <i class="bi bi-chevron-right"></i>
+                    <i class="bi bi-house-door-fill"></i>
+                    Home
+
                 </a>
 
             </div>
 
         </div>
 
-        <!-- Calendar -->
-        <div class="calendar-grid">
+    </div>
 
-            <?php
-            $weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday',
-                         'Friday', 'Saturday', 'Sunday'];
+    <?php if ($errorMessage !== ''): ?>
 
-            foreach ($weekDays as $day):
-            ?>
-                <div class="calendar-weekday">
-                    <?= e($day); ?>
+        <div class="calendar-error">
+
+            <i class="bi bi-exclamation-circle me-2"></i>
+
+            <?= e($errorMessage); ?>
+
+        </div>
+
+    <?php else: ?>
+
+        <!-- CALENDAR CARD -->
+
+        <div class="calendar-card">
+
+            <!-- MONTH TOOLBAR -->
+
+            <div class="calendar-toolbar">
+
+                <h3>
+                    <i class="bi bi-calendar-month me-2"
+                       style="color:#1769aa;"></i>
+
+                    <?= e($monthName); ?>
+                </h3>
+
+                <div class="month-navigation">
+
+                    <a href="?month=<?= e($previousMonth); ?>"
+                       title="Previous Month">
+
+                        <i class="bi bi-chevron-left"></i>
+
+                    </a>
+
+                    <a href="?month=<?= date('Y-m'); ?>"
+                       class="today-btn">
+
+                        Current Month
+
+                    </a>
+
+                    <a href="?month=<?= e($nextMonth); ?>"
+                       title="Next Month">
+
+                        <i class="bi bi-chevron-right"></i>
+
+                    </a>
+
                 </div>
-            <?php endforeach; ?>
 
-            <?php
-            for ($cell = 0; $cell < ($totalWeeks * 7); $cell++):
+            </div>
 
-                $dayNumber = $cell - $startingDay + 1;
+            <?php if (empty($reservations)): ?>
 
-                if ($dayNumber < 1 || $dayNumber > $daysInMonth):
-            ?>
+                <!-- EMPTY STATE -->
 
-                    <div class="calendar-day empty"></div>
+                <div class="empty-calendar">
 
-                <?php
-                    continue;
-                endif;
+                    <i class="bi bi-calendar-x"></i>
 
-                $dateKey = $selectedMonth->format('Y-m-')
-                    . str_pad($dayNumber, 2, '0', STR_PAD_LEFT);
+                    <h4>No Reservations Scheduled</h4>
 
-                $isToday = ($dateKey === $today);
-                ?>
+                    <p>
+                        There are no reservations for this month under your account.
+                    </p>
 
-                <div class="calendar-day <?= $isToday ? 'today' : ''; ?>">
+                </div>
 
-                    <div class="calendar-date-number">
-                        <?= $dayNumber; ?>
+            <?php else: ?>
+
+                <!-- CALENDAR GRID -->
+
+                <div class="calendar-grid">
+
+                    <?php
+                    $weekDays = [
+                        'Monday',
+                        'Tuesday',
+                        'Wednesday',
+                        'Thursday',
+                        'Friday',
+                        'Saturday',
+                        'Sunday'
+                    ];
+                    ?>
+
+                    <!-- WEEKDAY HEADINGS -->
+
+                    <?php foreach ($weekDays as $weekDay): ?>
+
+                        <div class="calendar-day-heading">
+                            <?= e($weekDay); ?>
+                        </div>
+
+                    <?php endforeach; ?>
+
+                    <!-- CALENDAR DATES -->
+
+                    <?php for ($cell = 0; $cell < $totalCells; $cell++): ?>
+
+                        <?php
+                        $dayNumber = $cell - $previousDays + 1;
+                        ?>
+
+                        <?php if ($dayNumber < 1 || $dayNumber > $daysInMonth): ?>
+
+                            <div class="calendar-day empty-day"></div>
+
+                        <?php else: ?>
+
+                            <?php
+                            $dateKey = $monthDate->format('Y-m-') .
+                                str_pad($dayNumber, 2, '0', STR_PAD_LEFT);
+
+                            $isToday = ($dateKey === $today);
+                            ?>
+
+                            <div class="calendar-day <?= $isToday ? 'today' : ''; ?>">
+
+                                <div class="day-number">
+                                    <span><?= $dayNumber; ?></span>
+                                </div>
+
+                                <?php if (!empty($calendarEvents[$dateKey])): ?>
+
+                                    <?php foreach ($calendarEvents[$dateKey] as $event): ?>
+
+                                        <?php
+                                        $status = trim((string)$event['Status']);
+
+                                        $statusClass = getCalendarStatusClass($status);
+
+                                        $equipmentName = $event['EquipmentName']
+                                            ?? 'Equipment';
+
+                                        $reservationId = (int)$event['ReservationId'];
+                                        ?>
+
+                                        <a
+                                            href="reservation_details.php?id=<?= $reservationId; ?>"
+                                            class="calendar-event <?= e($statusClass); ?>"
+                                            title="<?= e($equipmentName . ' - ' . $status); ?>"
+                                        >
+
+                                            <strong>
+                                                <?= e($equipmentName); ?>
+                                            </strong>
+
+                                            <small>
+                                                <?= e($status); ?>
+                                            </small>
+
+                                        </a>
+
+                                    <?php endforeach; ?>
+
+                                <?php endif; ?>
+
+                            </div>
+
+                        <?php endif; ?>
+
+                    <?php endfor; ?>
+
+                </div>
+
+                <!-- STATUS LEGEND -->
+
+                <div class="calendar-legend">
+
+                    <div class="legend-item">
+                        <span class="legend-dot dot-pending"></span>
+                        Pending
                     </div>
 
-                    <?php if (!empty($calendarEvents[$dateKey])): ?>
+                    <div class="legend-item">
+                        <span class="legend-dot dot-approved"></span>
+                        Approved
+                    </div>
 
-                        <?php foreach ($calendarEvents[$dateKey] as $event): ?>
+                    <div class="legend-item">
+                        <span class="legend-dot dot-handed-over"></span>
+                        Handed Over
+                    </div>
 
-                            <a
-                                href="reservation_details.php?id=<?= (int)$event['ReservationId']; ?>"
-                                class="calendar-event <?= getCalendarStatusClass($event['Status']); ?>"
-                                title="<?= e($event['EquipmentName']); ?> - <?= e($event['Status']); ?>"
-                            >
+                    <div class="legend-item">
+                        <span class="legend-dot dot-overdue"></span>
+                        Overdue
+                    </div>
 
-                                <strong>
-                                    <?= e($event['EquipmentName']); ?>
-                                </strong>
-
-                                <small>
-                                    <?= e($event['Status']); ?>
-                                </small>
-
-                            </a>
-
-                        <?php endforeach; ?>
-
-                    <?php endif; ?>
+                    <div class="legend-item">
+                        <span class="legend-dot dot-returned"></span>
+                        Returned
+                    </div>
 
                 </div>
 
-            <?php endfor; ?>
+            <?php endif; ?>
 
-        </div>
+            <!-- CALENDAR SUMMARY -->
 
-        <!-- Calendar legend -->
-        <div class="calendar-legend">
+            <div class="calendar-summary">
 
-            <div class="legend-item">
-                <span class="legend-dot dot-approved"></span>
-                Approved
-            </div>
+                <i class="bi bi-info-circle me-1"></i>
 
-            <div class="legend-item">
-                <span class="legend-dot dot-pending"></span>
-                Pending
-            </div>
-
-            <div class="legend-item">
-                <span class="legend-dot dot-overdue"></span>
-                Overdue
-            </div>
-
-            <div class="legend-item">
-                <span class="legend-dot dot-returned"></span>
-                Returned
-            </div>
-
-        </div>
-
-        <!-- Summary -->
-        <div class="schedule-summary">
-
-            <p>
-                <i class="bi bi-calendar-check me-2"></i>
                 Reservations displayed for
-                <strong><?= e($monthName); ?></strong>
-            </p>
 
-            <p>
+                <strong><?= e($monthName); ?></strong>:
+
                 <strong><?= count($reservations); ?></strong>
-                reservation(s) found
-            </p>
 
-        </div>
+            </div>
 
-    </div>
-
-    <?php if (empty($reservations)): ?>
-
-        <div class="no-events">
-            <i class="bi bi-calendar-x"></i>
-            <h5>No Reservations Scheduled</h5>
-            <p>There are no reservations recorded for this month.</p>
         </div>
 
     <?php endif; ?>
 
 </div>
 
-<?php
-include 'dashboard_footer.php';
-?>
+<?php include 'dashboard_footer.php'; ?>

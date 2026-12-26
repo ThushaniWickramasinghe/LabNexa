@@ -7,9 +7,15 @@ $db = dbConn();
 $pageTitle = 'Edit Equipment';
 $activePage = 'equipment';
 
+/* CSRF Token */
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
+
+
+/* =====================================================
+   VALIDATE EQUIPMENT ID
+===================================================== */
 
 $equipmentId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
 
@@ -25,7 +31,9 @@ if (!$equipmentId || $equipmentId <= 0) {
 }
 
 
-/* Load equipment */
+/* =====================================================
+   LOAD EQUIPMENT
+===================================================== */
 
 $stmt = $db->prepare("
     SELECT *
@@ -53,14 +61,32 @@ if (!$equipment) {
 }
 
 
-/* Existing values */
+/* =====================================================
+   LOAD ACTIVE CATEGORIES
+===================================================== */
+
+$categoryResult = $db->query("
+    SELECT c_name
+    FROM category
+    WHERE c_status = 1
+    ORDER BY c_name ASC
+");
+
+$categoryList = [];
+
+while ($row = $categoryResult->fetch_assoc()) {
+    $categoryList[] = $row['c_name'];
+}
+
+
+/* =====================================================
+   EXISTING EQUIPMENT VALUES
+===================================================== */
 
 $serialNumber = $equipment['SerialNumber'] ?? '';
 $equipmentName = $equipment['EquipmentName'] ?? '';
 $category = $equipment['Category'] ?? '';
 $description = $equipment['Description'] ?? '';
-$availabilityStatus = $equipment['AvailabilityStatus'] ?? 'Available';
-$location = $equipment['Location'] ?? '';
 $currentImage = $equipment['EquipmentImage'] ?? '';
 
 $errors = [];
@@ -72,7 +98,9 @@ if (!is_dir($uploadDirectory)) {
 }
 
 
-/* Handle update */
+/* =====================================================
+   HANDLE EQUIPMENT UPDATE
+===================================================== */
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
@@ -82,22 +110,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     } else {
 
-        $serialNumber = trim($_POST['serial_number'] ?? '');
         $equipmentName = trim($_POST['equipment_name'] ?? '');
         $category = trim($_POST['category'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        $availabilityStatus = trim($_POST['availability_status'] ?? 'Available');
-        $location = trim($_POST['location'] ?? '');
 
-        $allowedStatuses = [
-            'Available',
-            'Unavailable',
-            'Under Maintenance'
-        ];
 
-        if ($serialNumber === '') {
-            $errors[] = 'Serial number is required.';
-        }
+        /* REQUIRED FIELD VALIDATION */
 
         if ($equipmentName === '') {
             $errors[] = 'Equipment name is required.';
@@ -107,39 +125,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Category is required.';
         }
 
-        if ($location === '') {
-            $errors[] = 'Location is required.';
-        }
 
-        if (!in_array($availabilityStatus, $allowedStatuses, true)) {
-            $errors[] = 'Please select a valid availability status.';
-        }
-
-
-        /* Check duplicate serial number */
+        /* CATEGORY VALIDATION */
 
         if (!$errors) {
 
-            $check = $db->prepare("
-                SELECT EquipmentId
-                FROM equipment
-                WHERE SerialNumber = ?
-                AND EquipmentId <> ?
+            $categoryCheck = $db->prepare("
+                SELECT c_id
+                FROM category
+                WHERE c_name = ?
+                AND c_status = 1
                 LIMIT 1
             ");
 
-            $check->bind_param('si', $serialNumber, $equipmentId);
-            $check->execute();
+            $categoryCheck->bind_param('s', $category);
+            $categoryCheck->execute();
 
-            if ($check->get_result()->num_rows > 0) {
-                $errors[] = 'This serial number is already registered to another equipment item.';
+            if ($categoryCheck->get_result()->num_rows === 0) {
+                $errors[] = 'Please select a valid active equipment category.';
             }
 
-            $check->close();
+            $categoryCheck->close();
         }
 
 
-        /* Keep current image unless a new image is uploaded */
+        /* =====================================================
+           HANDLE IMAGE UPLOAD
+        ===================================================== */
 
         $newImagePath = $currentImage;
         $uploadedNewImage = false;
@@ -165,7 +177,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ];
 
                 $finfo = new finfo(FILEINFO_MIME_TYPE);
-                $mimeType = $finfo->file($_FILES['equipment_image']['tmp_name']);
+
+                $mimeType = $finfo->file(
+                    $_FILES['equipment_image']['tmp_name']
+                );
 
                 if (!isset($allowedMimeTypes[$mimeType])) {
 
@@ -181,10 +196,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     $destination = $uploadDirectory . $newFileName;
 
-                    if (move_uploaded_file(
-                        $_FILES['equipment_image']['tmp_name'],
-                        $destination
-                    )) {
+                    if (
+                        move_uploaded_file(
+                            $_FILES['equipment_image']['tmp_name'],
+                            $destination
+                        )
+                    ) {
 
                         $newImagePath = 'uploads/equipment/' . $newFileName;
                         $uploadedNewImage = true;
@@ -198,38 +215,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
 
-        /* Update database */
+        /* =====================================================
+           UPDATE EQUIPMENT DATABASE RECORD
+           AVAILABILITY STATUS IS NOT MODIFIED
+        ===================================================== */
 
         if (!$errors) {
 
             $update = $db->prepare("
                 UPDATE equipment
                 SET
-                    SerialNumber = ?,
                     EquipmentName = ?,
                     Category = ?,
                     Description = ?,
-                    EquipmentImage = ?,
-                    AvailabilityStatus = ?,
-                    Location = ?
+                    EquipmentImage = ?
                 WHERE EquipmentId = ?
             ");
 
             $update->bind_param(
-                'sssssssi',
-                $serialNumber,
+                'ssssi',
                 $equipmentName,
                 $category,
                 $description,
                 $newImagePath,
-                $availabilityStatus,
-                $location,
                 $equipmentId
             );
 
             if ($update->execute()) {
 
-                // Delete the old image only after the database update succeeds.
+                /* DELETE OLD IMAGE AFTER SUCCESSFUL UPDATE */
+
                 if ($uploadedNewImage && $currentImage !== '') {
 
                     $oldImage = realpath(__DIR__ . '/../' . $currentImage);
@@ -238,7 +253,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (
                         $oldImage &&
                         $uploadRoot &&
-                        strpos($oldImage, $uploadRoot . DIRECTORY_SEPARATOR) === 0 &&
+                        strpos(
+                            $oldImage,
+                            $uploadRoot . DIRECTORY_SEPARATOR
+                        ) === 0 &&
                         is_file($oldImage)
                     ) {
                         unlink($oldImage);
@@ -257,8 +275,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             } else {
 
-                // Remove the newly uploaded image if the update failed.
+                /* REMOVE NEW IMAGE IF DATABASE UPDATE FAILS */
+
                 if ($uploadedNewImage) {
+
                     $newFile = $uploadDirectory . basename($newImagePath);
 
                     if (is_file($newFile)) {
@@ -275,7 +295,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 
-/* Display current image */
+/* =====================================================
+   CURRENT IMAGE DISPLAY
+===================================================== */
 
 $currentImageFile = $currentImage !== ''
     ? __DIR__ . '/../' . $currentImage
@@ -285,16 +307,52 @@ $currentImageUrl = $currentImage !== ''
     ? '../' . ltrim($currentImage, '/')
     : '';
 
+
+/* =====================================================
+   PAGE CONTENT
+===================================================== */
+
 ob_start();
 ?>
 
 <style>
+
 .equipment-form-card {
     background: #fff;
     border: 1px solid #e9eff5;
     border-radius: 12px;
     padding: 25px;
     box-shadow: 0 3px 12px rgba(16,42,67,.04);
+}
+
+/* Buttons */
+
+.equipment-form-card .btn {
+    min-height: 39px;
+    padding: 9px 17px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.equipment-form-card .btn-primary {
+    background-color: #245f87;
+    border-color: #245f87;
+}
+
+.equipment-form-card .btn-primary:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
+
+.equipment-form-card .btn-light {
+    color: #52677b;
+    background-color: #f7f9fb;
+    border-color: #dce4ed !important;
+}
+
+.equipment-form-card .btn-light:hover {
+    background-color: #edf2f6;
 }
 
 .equipment-form-title {
@@ -362,19 +420,45 @@ ob_start();
     height: 100%;
     object-fit: cover;
 }
+
+.equipment-id-field {
+    background: #f5f8fc !important;
+    color: #71869d !important;
+    cursor: not-allowed;
+}
+
 </style>
 
 
-<div class="mb-4">
+<!-- PAGE HEADING -->
 
-    <h3 class="equipment-form-title">Edit Equipment</h3>
+<div class="d-flex justify-content-between align-items-center mb-4">
 
-    <p class="equipment-form-description">
-        Update the details of the selected laboratory equipment.
-    </p>
+    <div>
+
+        <h3 class="equipment-form-title">
+            Edit Equipment
+        </h3>
+
+        <p class="equipment-form-description">
+            Update the details of the selected laboratory equipment.
+        </p>
+
+    </div>
+
+    <a href="manage.php"
+       class="btn btn-primary"
+       style="background-color: #245f87; border-color: #245f87; font-size: 12px; font-weight: 600; padding: 10px 20px;">
+
+        <i class="fas fa-chevron-left me-2"></i>
+        Back
+
+    </a>
 
 </div>
 
+
+<!-- EDIT EQUIPMENT FORM -->
 
 <div class="equipment-form-card">
 
@@ -406,43 +490,67 @@ ob_start();
         >
 
 
-        <h6 class="equipment-section-title">Equipment Information</h6>
+        <!-- EQUIPMENT INFORMATION -->
+
+        <h6 class="equipment-section-title">
+            Equipment Information
+        </h6>
+
 
         <div class="row g-3">
 
+
+            <!-- EQUIPMENT ID -->
+
             <div class="col-md-6">
 
-                <label>Equipment ID</label>
+                <label for="equipment_id">
+                    Equipment ID
+                </label>
 
                 <input
                     type="text"
-                    class="form-control"
+                    id="equipment_id"
+                    class="form-control equipment-id-field"
                     value="<?= (int)$equipmentId ?>"
                     readonly
+                    aria-readonly="true"
                 >
 
             </div>
 
+
+            <!-- SERIAL NUMBER -->
+
             <div class="col-md-6">
 
-                <label>Serial Number *</label>
+                <label for="serial_number">
+                    Serial Number
+                </label>
 
                 <input
                     type="text"
-                    name="serial_number"
-                    class="form-control"
+                    id="serial_number"
+                    class="form-control equipment-id-field"
                     value="<?= htmlspecialchars($serialNumber) ?>"
-                    required
+                    readonly
+                    aria-readonly="true"
                 >
 
             </div>
 
+
+            <!-- EQUIPMENT NAME -->
+
             <div class="col-md-6">
 
-                <label>Equipment Name *</label>
+                <label for="equipment_name">
+                    Equipment Name <span class="text-danger">*</span>
+                </label>
 
                 <input
                     type="text"
+                    id="equipment_name"
                     name="equipment_name"
                     class="form-control"
                     value="<?= htmlspecialchars($equipmentName) ?>"
@@ -451,79 +559,68 @@ ob_start();
 
             </div>
 
-            <div class="col-md-6">
 
-                <label>Category *</label>
-
-                <input
-                    type="text"
-                    name="category"
-                    class="form-control"
-                    list="equipmentCategories"
-                    value="<?= htmlspecialchars($category) ?>"
-                    required
-                >
-
-                <datalist id="equipmentCategories">
-                    <option value="Computers">
-                    <option value="Microscopes">
-                    <option value="Oscilloscopes">
-                    <option value="3D Printers">
-                    <option value="Testing Equipment">
-                    <option value="Measurement Devices">
-                    <option value="Other">
-                </datalist>
-
-            </div>
+            <!-- CATEGORY -->
 
             <div class="col-md-6">
 
-                <label>Location *</label>
-
-                <input
-                    type="text"
-                    name="location"
-                    class="form-control"
-                    value="<?= htmlspecialchars($location) ?>"
-                    required
-                >
-
-            </div>
-
-            <div class="col-md-6">
-
-                <label>Availability Status *</label>
+                <label for="category">
+                    Category <span class="text-danger">*</span>
+                </label>
 
                 <select
-                    name="availability_status"
+                    id="category"
+                    name="category"
                     class="form-select"
                     required
                 >
 
-                    <option value="Available"
-                        <?= $availabilityStatus === 'Available' ? 'selected' : '' ?>>
-                        Available
+                    <option value="">
+                        Select Equipment Category
                     </option>
 
-                    <option value="Unavailable"
-                        <?= $availabilityStatus === 'Unavailable' ? 'selected' : '' ?>>
-                        Unavailable
-                    </option>
+                    <?php foreach ($categoryList as $categoryName): ?>
 
-                    <option value="Under Maintenance"
-                        <?= $availabilityStatus === 'Under Maintenance' ? 'selected' : '' ?>>
-                        Under Maintenance
-                    </option>
+                        <option
+                            value="<?= htmlspecialchars($categoryName) ?>"
+                            <?= $category === $categoryName ? 'selected' : '' ?>
+                        >
+                            <?= htmlspecialchars($categoryName) ?>
+                        </option>
+
+                    <?php endforeach; ?>
+
+                    <?php
+                    if (
+                        $category !== '' &&
+                        !in_array($category, $categoryList, true)
+                    ):
+                    ?>
+
+                        <option
+                            value="<?= htmlspecialchars($category) ?>"
+                            selected
+                        >
+                            <?= htmlspecialchars($category) ?> (Inactive)
+                        </option>
+
+                    <?php endif; ?>
 
                 </select>
 
             </div>
 
+
+            <!-- DESCRIPTION -->
+
             <div class="col-12">
 
-                <label>Description</label>
+                <label for="description">
+                    Description
+                </label>
 
                 <textarea
+                    id="description"
                     name="description"
                     class="form-control"
                     rows="4"
@@ -534,9 +631,17 @@ ob_start();
         </div>
 
 
-        <h6 class="equipment-section-title mt-4">Equipment Image</h6>
+        <!-- EQUIPMENT IMAGE -->
+
+        <h6 class="equipment-section-title mt-4">
+            Equipment Image
+        </h6>
+
 
         <div class="row g-3 align-items-center">
+
+
+            <!-- CURRENT IMAGE PREVIEW -->
 
             <div class="col-md-4">
 
@@ -559,9 +664,14 @@ ob_start();
 
             </div>
 
+
+            <!-- IMAGE UPLOAD -->
+
             <div class="col-md-8">
 
-                <label>Replace Equipment Image</label>
+                <label for="equipmentImage">
+                    Replace Equipment Image
+                </label>
 
                 <input
                     type="file"
@@ -582,6 +692,8 @@ ob_start();
         </div>
 
 
+        <!-- FORM BUTTONS -->
+
         <div class="d-flex justify-content-end gap-2 mt-4">
 
             <a href="manage.php" class="btn btn-light border">
@@ -591,7 +703,7 @@ ob_start();
             <button type="submit" class="btn btn-primary">
 
                 <i class="fas fa-save me-2"></i>
-                Save Changes
+                Update Equipment
 
             </button>
 
@@ -602,7 +714,10 @@ ob_start();
 </div>
 
 
+<!-- IMAGE PREVIEW SCRIPT -->
+
 <script>
+
 document.getElementById('equipmentImage').addEventListener('change', function () {
 
     const file = this.files[0];
@@ -615,13 +730,17 @@ document.getElementById('equipmentImage').addEventListener('change', function ()
     const allowedTypes = ['image/jpeg', 'image/png'];
 
     if (!allowedTypes.includes(file.type)) {
+
         alert('Please select a JPG, JPEG or PNG image.');
+
         this.value = '';
         return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
+
         alert('Image size must not exceed 5 MB.');
+
         this.value = '';
         return;
     }
@@ -633,18 +752,24 @@ document.getElementById('equipmentImage').addEventListener('change', function ()
         preview.innerHTML = '';
 
         const img = document.createElement('img');
+
         img.src = event.target.result;
+        img.alt = 'New equipment image preview';
 
         preview.appendChild(img);
     };
 
     reader.readAsDataURL(file);
+
 });
+
 </script>
 
 
 <?php
+
 $content = ob_get_clean();
 
 include __DIR__ . '/../layouts.php';
+
 ?>

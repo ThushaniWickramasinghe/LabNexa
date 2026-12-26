@@ -146,8 +146,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 
-/* Search users */
+/* =====================================================
+   SEARCH AND FILTER USERS
+===================================================== */
+
 $search = trim($_GET['search'] ?? '');
+$statusFilter = $_GET['status'] ?? '';
+$genderFilter = $_GET['gender'] ?? '';
+
+$allowedStatuses = ['', '1', '0'];
+$allowedGenders = ['', 'Male', 'Female', 'Other'];
+
+if (!in_array($statusFilter, $allowedStatuses, true)) {
+    $statusFilter = '';
+}
+
+if (!in_array($genderFilter, $allowedGenders, true)) {
+    $genderFilter = '';
+}
+
+
+/* =====================================================
+   FETCH USERS
+===================================================== */
 
 $sql = "
     SELECT
@@ -158,11 +179,15 @@ $sql = "
         Email,
         UserType,
         Status,
+        Gender,
         MobileNo,
         profile_image
     FROM users
     WHERE (UserType IS NULL OR LOWER(UserType) <> 'admin')
 ";
+
+$params = [];
+$types = '';
 
 if ($search !== '') {
     $sql .= "
@@ -174,23 +199,40 @@ if ($search !== '') {
             OR MobileNo LIKE ?
         )
     ";
+
+    $searchValue = "%{$search}%";
+
+    $params = array_merge($params, [
+        $searchValue,
+        $searchValue,
+        $searchValue,
+        $searchValue,
+        $searchValue
+    ]);
+
+    $types .= 'sssss';
+}
+
+if ($statusFilter !== '') {
+    $sql .= " AND Status = ? ";
+
+    $params[] = $statusFilter;
+    $types .= 's';
+}
+
+if ($genderFilter !== '') {
+    $sql .= " AND Gender = ? ";
+
+    $params[] = $genderFilter;
+    $types .= 's';
 }
 
 $sql .= " ORDER BY UserId DESC";
 
 $stmt = $conn->prepare($sql);
 
-if ($search !== '') {
-    $searchValue = "%{$search}%";
-
-    $stmt->bind_param(
-        'sssss',
-        $searchValue,
-        $searchValue,
-        $searchValue,
-        $searchValue,
-        $searchValue
-    );
+if (!empty($params)) {
+    $stmt->bind_param($types, ...$params);
 }
 
 $stmt->execute();
@@ -206,7 +248,10 @@ while ($row = $result->fetch_assoc()) {
 $stmt->close();
 
 
-/* User statistics */
+/* =====================================================
+   USER STATISTICS
+===================================================== */
+
 $statisticsResult = $conn->query("
     SELECT
         COUNT(*) AS total,
@@ -225,7 +270,10 @@ $activeCount = (int)$statistics['active'];
 $inactiveCount = (int)$statistics['inactive'];
 
 
-/* Feedback message */
+/* =====================================================
+   FEEDBACK MESSAGE
+===================================================== */
+
 $message = $_SESSION['user_message'] ?? null;
 unset($_SESSION['user_message']);
 
@@ -324,6 +372,139 @@ ob_start();
 
 .user-search .btn {
     border-radius: 0 8px 8px 0;
+}
+
+.user-filter-toolbar {
+    width: 100%;
+    max-width: 470px;
+    margin-left: auto;
+}
+
+.user-add-btn {
+    min-height: 39px;
+    padding: 9px 17px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    background-color: #245f87;
+    border-color: #245f87;
+}
+
+.user-add-btn:hover {
+    background-color: #194b6e;
+    border-color: #194b6e;
+}
+
+.user-filter-toolbar .form-control {
+    height: 40px;
+    font-size: 12px;
+    border-color: #dce6f0;
+    box-shadow: none;
+}
+
+.user-filter-toolbar .input-group-text {
+    background: #fff;
+    color: #71869d;
+    border-color: #dce6f0;
+}
+
+.user-filter-icon-btn {
+    width: 40px;
+    height: 40px;
+    border: 1px solid #dce6f0;
+    border-radius: 8px;
+    background: #fff;
+    color: #52677d;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+}
+
+.user-filter-icon-btn:hover,
+.user-filter-icon-btn[aria-expanded="true"] {
+    background: #f0f5fb;
+    color: #1769aa;
+    border-color: #b9cfe3;
+}
+
+.user-filter-panel {
+    margin-top: 13px;
+    padding: 15px;
+    background: #f8fafc;
+    border: 1px solid #e5edf5;
+    border-radius: 9px;
+}
+
+.user-filter-panel .form-label {
+    color: #52677d;
+    font-size: 11px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.user-filter-panel .form-select {
+    height: 39px;
+    font-size: 12px;
+    border-color: #dce6f0;
+    box-shadow: none;
+}
+
+.user-filter-panel .btn {
+    height: 39px;
+    font-size: 12px;
+}
+
+/* STATUS TABS */
+
+.user-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid #e9eff5;
+}
+
+.user-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 10px 16px;
+    color: #71869d;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    transition: all .2s ease;
+}
+
+.user-tab:hover {
+    color: #1769aa;
+}
+
+.user-tab.active {
+    color: #1769aa;
+    border-bottom-color: #1769aa;
+}
+
+.user-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 6px;
+    border-radius: 20px;
+    background: #edf2f7;
+    color: #52677d;
+    font-size: 10px;
+}
+
+.user-tab.active .user-tab-count {
+    background: #eaf2ff;
+    color: #1769aa;
 }
 
 .user-table {
@@ -433,10 +614,17 @@ ob_start();
         padding: 15px;
     }
 
-    .user-search {
+    .user-filter-toolbar {
         max-width: 100%;
-        width: 100%;
         margin-top: 15px;
+    }
+
+    .user-tabs {
+        gap: 3px;
+    }
+
+    .user-tab {
+        padding: 9px 10px;
     }
 }
 </style>
@@ -454,10 +642,27 @@ ob_start();
         </p>
     </div>
 
-    <a href="add.php" class="btn btn-primary">
-        <i class="fas fa-user-plus me-2"></i>
-        Add New User
-    </a>
+    <div class="d-flex align-items-center gap-2 ms-auto">
+        <a href="../dashboard.php"
+           class="btn btn-primary"
+           style="
+               background-color: #245f87;
+               border-color: #245f87;
+               border-radius: 7px;
+               font-size: 12px;
+               font-weight: 600;
+               padding: 9px 17px;
+               text-decoration: none;
+           ">
+            <i class="fas fa-home me-2"></i>
+            Home
+        </a>
+
+        <a href="add.php" class="btn btn-primary user-add-btn">
+            <i class="fas fa-user-plus me-2"></i>
+            Add New User
+        </a>
+    </div>
 
 </div>
 
@@ -466,9 +671,9 @@ ob_start();
 
 <?php if ($message): ?>
 
-    <div class="alert alert-<?= $message['type'] === 'success' ? 'success' : 'danger' ?> alert-dismissible fade show">
+    <div class="alert alert-<?= ($message['type'] ?? '') === 'success' ? 'success' : 'danger' ?> alert-dismissible fade show">
 
-        <?= htmlspecialchars($message['text']) ?>
+        <?= htmlspecialchars($message['text'] ?? '', ENT_QUOTES, 'UTF-8') ?>
 
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
 
@@ -534,21 +739,109 @@ ob_start();
             <small class="text-muted">User account details</small>
         </div>
 
-        <form method="GET" class="user-search">
+        <!-- SEARCH AND GENDER FILTER -->
 
-            <div class="input-group">
+        <form method="GET" class="user-filter-toolbar">
 
-                <input
-                    type="text"
-                    name="search"
-                    class="form-control"
-                    placeholder="Search users..."
-                    value="<?= htmlspecialchars($search) ?>"
+            <input
+                type="hidden"
+                name="status"
+                value="<?= htmlspecialchars($statusFilter, ENT_QUOTES, 'UTF-8') ?>"
+            >
+
+            <div class="d-flex align-items-center gap-2">
+
+                <div class="input-group flex-grow-1">
+
+                    <span class="input-group-text">
+                        <i class="fas fa-search"></i>
+                    </span>
+
+                    <input
+                        type="text"
+                        name="search"
+                        class="form-control"
+                        placeholder="Search users..."
+                        value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>"
+                        aria-label="Search users"
+                    >
+
+                </div>
+
+                <button
+                    type="button"
+                    class="user-filter-icon-btn"
+                    id="toggleUserFilters"
+                    aria-label="Show filters"
+                    aria-expanded="<?= $genderFilter !== '' ? 'true' : 'false' ?>"
+                    title="Filter users"
                 >
-
-                <button type="submit" class="btn btn-primary">
-                    <i class="fas fa-search"></i>
+                    <i class="fas fa-sliders-h"></i>
                 </button>
+
+                <a
+                    href="manage.php"
+                    class="user-filter-icon-btn"
+                    aria-label="Clear search and filters"
+                    title="Clear search and filters"
+                >
+                    <i class="fas fa-redo-alt"></i>
+                </a>
+
+            </div>
+
+
+            <!-- GENDER FILTER PANEL -->
+
+            <div
+                class="user-filter-panel"
+                id="userFilterPanel"
+                style="display: <?= $genderFilter !== '' ? 'block' : 'none' ?>;"
+            >
+
+                <div class="row g-3 align-items-end">
+
+                    <div class="col-md-10">
+
+                        <label for="genderFilter" class="form-label">
+                            Gender
+                        </label>
+
+                        <select
+                            name="gender"
+                            id="genderFilter"
+                            class="form-select"
+                        >
+
+                            <option value="" <?= $genderFilter === '' ? 'selected' : '' ?>>
+                                All Genders
+                            </option>
+
+                            <option value="Male" <?= $genderFilter === 'Male' ? 'selected' : '' ?>>
+                                Male
+                            </option>
+
+                            <option value="Female" <?= $genderFilter === 'Female' ? 'selected' : '' ?>>
+                                Female
+                            </option>
+
+                            <option value="Other" <?= $genderFilter === 'Other' ? 'selected' : '' ?>>
+                                Other
+                            </option>
+
+                        </select>
+
+                    </div>
+
+                    <div class="col-md-2 d-grid">
+
+                        <button type="submit" class="btn btn-primary" title="Apply Filter">
+                            <i class="fas fa-filter me-1"></i>
+                        </button>
+
+                    </div>
+
+                </div>
 
             </div>
 
@@ -557,14 +850,69 @@ ob_start();
     </div>
 
 
+    <!-- STATUS TABS -->
+
+    <div class="user-tabs">
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'search' => $search,
+                'gender' => $genderFilter
+            ]) ?>"
+            class="user-tab <?= $statusFilter === '' ? 'active' : '' ?>"
+        >
+            All
+
+            <span class="user-tab-count">
+                <?= number_format($userCount) ?>
+            </span>
+        </a>
+
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'search' => $search,
+                'gender' => $genderFilter,
+                'status' => '1'
+            ]) ?>"
+            class="user-tab <?= $statusFilter === '1' ? 'active' : '' ?>"
+        >
+            Active
+
+            <span class="user-tab-count">
+                <?= number_format($activeCount) ?>
+            </span>
+        </a>
+
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'search' => $search,
+                'gender' => $genderFilter,
+                'status' => '0'
+            ]) ?>"
+            class="user-tab <?= $statusFilter === '0' ? 'active' : '' ?>"
+        >
+            Inactive
+
+            <span class="user-tab-count">
+                <?= number_format($inactiveCount) ?>
+            </span>
+        </a>
+
+    </div>
+
+
+    <!-- TABLE -->
+
     <div class="table-responsive">
 
         <table class="table table-hover user-table">
 
             <thead>
                 <tr>
-                    <th>USER</th>
                     <th>USER ID</th>
+                    <th>USER</th>
                     <th>USERNAME</th>
                     <th>CONTACT NUMBER</th>
                     <th>USER TYPE</th>
@@ -611,42 +959,54 @@ ob_start();
                     <tr>
 
                         <td>
+                            <?= (int)$user['UserId'] ?>
+                        </td>
+
+                        <td>
+
                             <div class="d-flex align-items-center">
 
                                 <div class="user-avatar">
 
                                     <?php if ($imageFile !== '' && is_file($imageFile)): ?>
 
-                                        <img src="<?= htmlspecialchars($imagePath) ?>" alt="Profile">
+                                        <img src="<?= htmlspecialchars($imagePath, ENT_QUOTES, 'UTF-8') ?>" alt="Profile">
 
                                     <?php else: ?>
 
-                                        <?= htmlspecialchars($initial) ?>
+                                        <?= htmlspecialchars($initial, ENT_QUOTES, 'UTF-8') ?>
 
                                     <?php endif; ?>
 
                                 </div>
 
                                 <div>
+
                                     <div class="user-name">
-                                        <?= htmlspecialchars($fullName !== '' ? $fullName : 'Not provided') ?>
+                                        <?= htmlspecialchars($fullName !== '' ? $fullName : 'Not provided', ENT_QUOTES, 'UTF-8') ?>
                                     </div>
 
                                     <div class="user-email">
-                                        <?= htmlspecialchars($user['Email'] ?? '') ?>
+                                        <?= htmlspecialchars($user['Email'] ?? '', ENT_QUOTES, 'UTF-8') ?>
                                     </div>
+
                                 </div>
 
                             </div>
+
                         </td>
 
-                        <td>#<?= (int)$user['UserId'] ?></td>
+                        <td>
+                            <?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?>
+                        </td>
 
-                        <td><?= htmlspecialchars($userName) ?></td>
+                        <td>
+                            <?= htmlspecialchars($user['MobileNo'] ?? 'Not provided', ENT_QUOTES, 'UTF-8') ?>
+                        </td>
 
-                        <td><?= htmlspecialchars($user['MobileNo'] ?? 'Not provided') ?></td>
-
-                        <td><?= htmlspecialchars($user['UserType'] ?? 'Student') ?></td>
+                        <td>
+                            <?= htmlspecialchars($user['UserType'] ?? 'Student', ENT_QUOTES, 'UTF-8') ?>
+                        </td>
 
                         <td>
 
@@ -674,36 +1034,47 @@ ob_start();
 
                                 <!-- EDIT -->
 
-                                <a href="edit.php?id=<?= (int)$user['UserId'] ?>"
-                                   class="user-action"
-                                   title="Edit User">
-
+                                <a
+                                    href="edit.php?id=<?= (int)$user['UserId'] ?>"
+                                    class="user-action"
+                                    title="Edit User"
+                                >
                                     <i class="fas fa-edit"></i>
-
                                 </a>
 
 
                                 <!-- ACTIVATE / DEACTIVATE -->
 
-                                <form method="POST"
-                                      class="user-action-form"
-                                      onsubmit="return confirm('Are you sure you want to <?= $isActive ? 'deactivate' : 'activate' ?> this account?');">
+                                <form
+                                    method="POST"
+                                    class="user-action-form"
+                                    onsubmit="return confirm('Are you sure you want to <?= $isActive ? 'deactivate' : 'activate' ?> this account?');"
+                                >
 
-                                    <input type="hidden" name="csrf_token"
-                                           value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>"
+                                    >
 
-                                    <input type="hidden" name="user_id"
-                                           value="<?= (int)$user['UserId'] ?>">
+                                    <input
+                                        type="hidden"
+                                        name="user_id"
+                                        value="<?= (int)$user['UserId'] ?>"
+                                    >
 
-                                    <input type="hidden" name="action"
-                                           value="toggle_status">
+                                    <input
+                                        type="hidden"
+                                        name="action"
+                                        value="toggle_status"
+                                    >
 
-                                    <button type="submit"
-                                            class="user-action"
-                                            title="<?= $isActive ? 'Deactivate User' : 'Activate User' ?>">
-
+                                    <button
+                                        type="submit"
+                                        class="user-action"
+                                        title="<?= $isActive ? 'Deactivate User' : 'Activate User' ?>"
+                                    >
                                         <i class="fas <?= $isActive ? 'fa-user-slash' : 'fa-user-check' ?>"></i>
-
                                     </button>
 
                                 </form>
@@ -711,25 +1082,36 @@ ob_start();
 
                                 <!-- DELETE -->
 
-                                <form method="POST"
-                                      class="user-action-form"
-                                      onsubmit="return confirm('Are you sure you want to permanently delete this user?');">
+                                <form
+                                    method="POST"
+                                    class="user-action-form"
+                                    onsubmit="return confirm('Are you sure you want to permanently delete this user?');"
+                                >
 
-                                    <input type="hidden" name="csrf_token"
-                                           value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>"
+                                    >
 
-                                    <input type="hidden" name="user_id"
-                                           value="<?= (int)$user['UserId'] ?>">
+                                    <input
+                                        type="hidden"
+                                        name="user_id"
+                                        value="<?= (int)$user['UserId'] ?>"
+                                    >
 
-                                    <input type="hidden" name="action"
-                                           value="delete_user">
+                                    <input
+                                        type="hidden"
+                                        name="action"
+                                        value="delete_user"
+                                    >
 
-                                    <button type="submit"
-                                            class="user-action"
-                                            title="Delete User">
-
+                                    <button
+                                        type="submit"
+                                        class="user-action"
+                                        title="Delete User"
+                                    >
                                         <i class="fas fa-trash-alt"></i>
-
                                     </button>
 
                                 </form>
@@ -769,6 +1151,57 @@ ob_start();
     </div>
 
 </div>
+
+
+<script>
+
+/* Automatically dismiss success messages after 2 seconds */
+
+setTimeout(function () {
+
+    const alerts = document.querySelectorAll('.alert-success');
+
+    alerts.forEach(function (alert) {
+
+        alert.style.transition = 'opacity 0.5s ease';
+        alert.style.opacity = '0';
+
+        setTimeout(function () {
+            alert.remove();
+        }, 500);
+
+    });
+
+}, 2000);
+
+
+/* Toggle gender filter */
+
+document.addEventListener('DOMContentLoaded', function () {
+
+    const toggleButton = document.getElementById('toggleUserFilters');
+    const filterPanel = document.getElementById('userFilterPanel');
+
+    if (toggleButton && filterPanel) {
+
+        toggleButton.addEventListener('click', function () {
+
+            const isHidden = filterPanel.style.display === 'none';
+
+            filterPanel.style.display = isHidden ? 'block' : 'none';
+
+            toggleButton.setAttribute(
+                'aria-expanded',
+                isHidden ? 'true' : 'false'
+            );
+
+        });
+
+    }
+
+});
+
+</script>
 
 
 <?php

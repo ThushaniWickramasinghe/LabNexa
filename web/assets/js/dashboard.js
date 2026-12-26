@@ -7,7 +7,9 @@ function filterTable(inputId, tableId) {
     const input = document.getElementById(inputId);
     const table = document.getElementById(tableId);
 
-    if (!input || !table) return;
+    if (!input || !table) {
+        return;
+    }
 
     input.addEventListener("keyup", function () {
         const value = this.value.toLowerCase();

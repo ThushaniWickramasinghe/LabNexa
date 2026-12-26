@@ -11,8 +11,8 @@ function menuActive($page, $currentPage) {
     <nav class="sidebar-menu">
 
         <div class="sidebar-heading">MAIN MENU</div>
-<a href="/labnexa/system/dashboard.php"
-        
+        <a href="/labnexa/system/dashboard.php"
+
            class="sidebar-link <?= menuActive('dashboard', $currentPage) ?>">
             <i class="fas fa-chart-pie"></i>
             <span>Dashboard</span>
@@ -30,28 +30,43 @@ function menuActive($page, $currentPage) {
         <div class="sidebar-heading">EQUIPMENT MANAGEMENT</div>
 
         <a href="/labnexa/system/equipment/manage.php"
-   class="sidebar-link <?= menuActive('equipment', $currentPage) ?>">
-    <i class="fas fa-microscope"></i>
-    <span>Manage Equipment</span>
-</a>
+           class="sidebar-link <?= menuActive('equipment', $currentPage) ?>">
+            <i class="fas fa-microscope"></i>
+            <span>Manage Equipment</span>
+
+        </a>
+        
+       
+        <a href="/labnexa/system/category/manage.php"
+           class="sidebar-link <?= menuActive('category', $currentPage) ?>">
+            <i class="fas fa-solid fa-layer-group "></i>
+            <span>Manage Equipment Category</span>
+
+        </a>
 
 
         <div class="sidebar-heading">RESERVATION MANAGEMENT</div>
 
-       <a href="/labnexa/system/reservation/manage.php"
+        <a href="/labnexa/system/reservation/manage.php"
            class="sidebar-link <?= menuActive('reservation', $currentPage) ?>">
             <i class="fas fa-calendar-alt"></i>
             <span>Manage Reservation </span>
         </a>
 
-      <div class="sidebar-heading">BOOKINGS</div>
-<a href="/labnexa/system/booking/manage.php"
+        <a href="/labnexa/system/operatingcalendar/manage.php"
+           class="sidebar-link <?= menuActive('operatingcalendar', $currentPage) ?>">
+            <i class="fas fa-calendar-day"></i>
+            <span>Lab Operating Calendar</span>
+        </a>
+
+         <div class="sidebar-heading">BOOKING MANAGEMENT</div>
+
+        <a href="/labnexa/system/booking/manage.php"
            class="sidebar-link <?= menuActive('booking', $currentPage) ?>">
             <i class="fas fa-calendar-alt"></i>
             <span>Manage Bookings </span>
-        </a> 
-      
-      
+        </a>
+     
         <div class="sidebar-heading">MAINTENANCE</div>
 
         <a href="/labnexa/system/maintenance/manage.php"
@@ -60,6 +75,13 @@ function menuActive($page, $currentPage) {
             <span>Equipment Maintenance</span>
         </a>
         
+        <a href="/labnexa/system/maintaintype/manage.php"
+           class="sidebar-link <?= menuActive('maintaintype', $currentPage) ?>">
+            <i class="fas fa-tools"></i>
+            <span>Maintenance Type</span>
+        </a>
+        
+
         <div class="sidebar-heading">RULES AND GUIDELINES</div>
 
         <a href="/labnexa/system/guidelines/manage.php"
@@ -67,9 +89,13 @@ function menuActive($page, $currentPage) {
             <i class="fas fa-tools"></i>
             <span>Guideline Management</span>
         </a>
+<a href="/labnexa/system/guidecategory/manage.php"
+           class="sidebar-link <?= menuActive('guidecategory', $currentPage) ?>">
+            <i class="fas fa-tools"></i>
+            <span>Guideline Category Management</span>
+        </a>
 
 
-        
     </nav>
 
 </aside>

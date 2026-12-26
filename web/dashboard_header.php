@@ -14,7 +14,7 @@ if (!isset($_SESSION['USERID'])) {
 
 $db = dbConn();
 
-$userId = $_SESSION['USERID'];
+$userId = (int) $_SESSION['USERID'];
 $userName = $_SESSION['FIRSTNAME'] ?? 'User';
 $profileImage = 'assets/images/default-profile.png';
 
@@ -39,6 +39,32 @@ if ($row = $result->fetch_assoc()) {
 }
 
 $stmt->close();
+
+/* =========================================
+   GET UNREAD NOTIFICATION COUNT
+========================================= */
+
+$unreadNotificationCount = 0;
+
+$notificationStmt = $db->prepare("
+    SELECT COUNT(*) AS UnreadCount
+    FROM notifications
+    WHERE UserId = ?
+      AND IsRead = 0
+");
+
+if ($notificationStmt) {
+    $notificationStmt->bind_param("i", $userId);
+    $notificationStmt->execute();
+
+    $notificationResult = $notificationStmt->get_result();
+
+    if ($notificationRow = $notificationResult->fetch_assoc()) {
+        $unreadNotificationCount = (int) $notificationRow['UnreadCount'];
+    }
+
+    $notificationStmt->close();
+}
 ?>
 
 <!DOCTYPE html>
@@ -120,6 +146,43 @@ $stmt->close();
             color: #1769aa;
         }
 
+        /* Notification bell */
+        .notification-bell {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: #1769aa !important;
+            font-size: 22px;
+            text-decoration: none;
+            margin-right: 22px;
+            padding: 7px;
+            transition: color 0.2s ease;
+        }
+
+        .notification-bell:hover {
+            color: #123d73 !important;
+        }
+
+        /* Red unread notification badge */
+        .notification-badge {
+            position: absolute;
+            top: 0;
+            right: 0;
+            min-width: 17px;
+            height: 17px;
+            padding: 0 4px;
+            border-radius: 50px;
+            background: #e63946;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 17px;
+            text-align: center;
+            border: 1px solid #ffffff;
+            z-index: 10;
+        }
+
         .profile-dropdown {
             border: 1px solid #e1eaf3;
             border-radius: 10px;
@@ -152,6 +215,10 @@ $stmt->close();
             .navbar-profile-name {
                 display: none;
             }
+
+            .notification-bell {
+                margin-right: 12px;
+            }
         }
     </style>
 </head>
@@ -171,9 +238,20 @@ $stmt->close();
 
             <!-- Notifications -->
             <a href="notifications.php"
-               class="navbar-icon-link"
-               title="Notifications">
+               class="notification-bell"
+               title="Notifications"
+               aria-label="Notifications">
+
                 <i class="bi bi-bell"></i>
+
+                <?php if ($unreadNotificationCount > 0): ?>
+                    <span class="notification-badge">
+                        <?= $unreadNotificationCount > 99
+                            ? '99+'
+                            : $unreadNotificationCount; ?>
+                    </span>
+                <?php endif; ?>
+
             </a>
 
             <!-- User Profile Dropdown -->
@@ -184,13 +262,13 @@ $stmt->close();
                         data-bs-toggle="dropdown"
                         aria-expanded="false">
 
-                    <img src="<?= htmlspecialchars($profileImage); ?>"
+                    <img src="<?= htmlspecialchars($profileImage, ENT_QUOTES, 'UTF-8'); ?>"
                          alt="Profile"
                          class="navbar-profile-image"
                          onerror="this.onerror=null;this.src='assets/images/default-profile.png';">
 
                     <span class="navbar-profile-name">
-                        <?= htmlspecialchars($userName); ?>
+                        <?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8'); ?>
                     </span>
 
                 </button>
@@ -226,3 +304,9 @@ $stmt->close();
         </div>
     </div>
 </nav>
+
+<!-- Bootstrap JavaScript -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+</body>
+</html>

@@ -13,13 +13,53 @@ function createNotification(
     string $type,
     string $title,
     string $message,
-    ?string $notificationKey = null
+    ?string $notificationKey = null,
+    ?int $paymentId = null
 ): bool {
 
     if ($notificationKey !== null) {
+
         $stmt = $db->prepare("
             INSERT IGNORE INTO notifications
-            (UserId, ReservationId, NotificationType, Title, Message, NotificationKey)
+            (
+                UserId,
+                ReservationId,
+                PaymentId,
+                NotificationType,
+                Title,
+                Message,
+                NotificationKey
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ");
+
+        if (!$stmt) {
+            return false;
+        }
+
+        $stmt->bind_param(
+            "iiissss",
+            $userId,
+            $reservationId,
+            $paymentId,
+            $type,
+            $title,
+            $message,
+            $notificationKey
+        );
+
+    } else {
+
+        $stmt = $db->prepare("
+            INSERT INTO notifications
+            (
+                UserId,
+                ReservationId,
+                PaymentId,
+                NotificationType,
+                Title,
+                Message
+            )
             VALUES (?, ?, ?, ?, ?, ?)
         ");
 
@@ -28,29 +68,10 @@ function createNotification(
         }
 
         $stmt->bind_param(
-            "iissss",
+            "iiisss",
             $userId,
             $reservationId,
-            $type,
-            $title,
-            $message,
-            $notificationKey
-        );
-    } else {
-        $stmt = $db->prepare("
-            INSERT INTO notifications
-            (UserId, ReservationId, NotificationType, Title, Message)
-            VALUES (?, ?, ?, ?, ?)
-        ");
-
-        if (!$stmt) {
-            return false;
-        }
-
-        $stmt->bind_param(
-            "iisss",
-            $userId,
-            $reservationId,
+            $paymentId,
             $type,
             $title,
             $message
