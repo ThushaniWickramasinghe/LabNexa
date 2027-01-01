@@ -27,9 +27,53 @@
  * - Under Maintenance and Unavailable are preserved.
  */
 
-if (PHP_SAPI !== 'cli') {
+$labnexaCronIsCli = (PHP_SAPI === 'cli');
+$labnexaCronIsInternalWebTrigger = (
+    defined('LABNEXA_INTERNAL_CRON_TRIGGER') &&
+    LABNEXA_INTERNAL_CRON_TRIGGER === true
+);
+
+// Direct browser access is blocked. Only the authenticated admin init.php
+// should define LABNEXA_INTERNAL_CRON_TRIGGER before including this file.
+if (!$labnexaCronIsCli && !$labnexaCronIsInternalWebTrigger) {
     http_response_code(403);
-    exit("CLI access only.\n");
+    exit("Access denied.\n");
+}
+
+/* Run at most once every five minutes across all admin sessions. */
+$labnexaCronLockHandle = null;
+
+if (!$labnexaCronIsCli) {
+    $labnexaCronLockPath = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
+        . DIRECTORY_SEPARATOR . 'labnexa_cron_web_trigger.lock';
+
+    $labnexaCronLockHandle = @fopen($labnexaCronLockPath, 'c+');
+
+    if (!$labnexaCronLockHandle || !flock($labnexaCronLockHandle, LOCK_EX | LOCK_NB)) {
+        if (is_resource($labnexaCronLockHandle)) {
+            fclose($labnexaCronLockHandle);
+        }
+        return;
+    }
+
+    rewind($labnexaCronLockHandle);
+    $lastRun = (int) trim((string) stream_get_contents($labnexaCronLockHandle));
+
+    if ($lastRun > 0 && (time() - $lastRun) < 300) {
+        flock($labnexaCronLockHandle, LOCK_UN);
+        fclose($labnexaCronLockHandle);
+        return;
+    }
+
+    ftruncate($labnexaCronLockHandle, 0);
+    rewind($labnexaCronLockHandle);
+    fwrite($labnexaCronLockHandle, (string) time());
+    fflush($labnexaCronLockHandle);
+}
+
+// Keep existing STDERR diagnostics safe when included by a web request.
+if (!$labnexaCronIsCli && !defined('STDERR')) {
+    define('STDERR', fopen('php://temp', 'w+'));
 }
 
 date_default_timezone_set('Asia/Colombo');
@@ -40,7 +84,11 @@ $db = dbConn();
 
 if (!$db || !($db instanceof mysqli) || $db->connect_error) {
     fwrite(STDERR, "Database connection failed.\n");
-    exit(1);
+    if ($labnexaCronIsCli) {
+        exit(1);
+    }
+    error_log('LabNexa cron: database connection failed.');
+    return;
 }
 
 $timezone = new DateTimeZone('Asia/Colombo');
@@ -213,7 +261,10 @@ if (!$stmt) {
         STDERR,
         "Unable to prepare reservation query: {$db->error}\n"
     );
-    exit(1);
+    if ($labnexaCronIsCli) {
+        exit(1);
+    }
+    return;
 }
 
 if (!$stmt->execute()) {
@@ -223,7 +274,10 @@ if (!$stmt->execute()) {
     );
 
     $stmt->close();
-    exit(1);
+    if ($labnexaCronIsCli) {
+        exit(1);
+    }
+    return;
 }
 
 $result = $stmt->get_result();
@@ -479,7 +533,10 @@ if (!$returnStmt) {
         "Unable to prepare return reminder query: {$db->error}\n"
     );
 
-    exit(1);
+    if ($labnexaCronIsCli) {
+        exit(1);
+    }
+    return;
 }
 
 if (!$returnStmt->execute()) {
@@ -490,7 +547,10 @@ if (!$returnStmt->execute()) {
     );
 
     $returnStmt->close();
-    exit(1);
+    if ($labnexaCronIsCli) {
+        exit(1);
+    }
+    return;
 }
 
 $returnResult = $returnStmt->get_result();
@@ -596,25 +656,25 @@ foreach ($handedOverReservations as $reservation) {
    FINAL OUTPUT
 ============================================================= */
 
-echo "Pickup reminder and expiry job completed.\n";
+if ($labnexaCronIsCli) {
+    echo "Pickup reminder and expiry job completed.\n";
+    echo "Pickup-approaching reminders processed: {$approachingReminders}\n";
+    echo "Pickup-tomorrow reminders processed: {$tomorrowReminders}\n";
+    echo "Reservations cancelled after pickup deadline: {$cancelled}\n";
+    echo "Equipment availability restored: {$equipmentRestored}\n";
+    echo "Return-tomorrow reminders processed: {$returnTomorrowReminders}\n";
+    echo "Overdue notifications processed: {$overdueNotifications}\n";
+    echo "Errors: {$errors}\n";
 
-echo "Pickup-approaching reminders processed: {$approachingReminders}\n";
+    if ($errors > 0) {
+        exit(1);
+    }
 
-echo "Pickup-tomorrow reminders processed: {$tomorrowReminders}\n";
-
-echo "Reservations cancelled after pickup deadline: {$cancelled}\n";
-
-echo "Equipment availability restored: {$equipmentRestored}\n";
-
-echo "Return-tomorrow reminders processed: {$returnTomorrowReminders}\n";
-
-echo "Overdue notifications processed: {$overdueNotifications}\n";
-
-echo "Errors: {$errors}\n";
-
-
-if ($errors > 0) {
-    exit(1);
+    exit(0);
 }
 
-exit(0);
+// Release the shared web-trigger lock after the checks finish.
+if (is_resource($labnexaCronLockHandle)) {
+    flock($labnexaCronLockHandle, LOCK_UN);
+    fclose($labnexaCronLockHandle);
+}

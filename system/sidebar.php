@@ -35,8 +35,8 @@ function menuActive($page, $currentPage) {
             <span>Manage Equipment</span>
 
         </a>
-        
-       
+
+
         <a href="/labnexa/system/category/manage.php"
            class="sidebar-link <?= menuActive('category', $currentPage) ?>">
             <i class="fas fa-solid fa-layer-group "></i>
@@ -59,14 +59,31 @@ function menuActive($page, $currentPage) {
             <span>Lab Operating Calendar</span>
         </a>
 
-         <div class="sidebar-heading">BOOKING MANAGEMENT</div>
+        <div class="sidebar-heading">BOOKING MANAGEMENT</div>
 
         <a href="/labnexa/system/booking/manage.php"
            class="sidebar-link <?= menuActive('booking', $currentPage) ?>">
             <i class="fas fa-calendar-alt"></i>
             <span>Manage Bookings </span>
         </a>
-     
+
+        <div class="sidebar-heading">FINE MANAGEMENT</div>
+
+        <a href="/labnexa/system/fine/manage.php"
+           class="sidebar-link <?= menuActive('fine-management', $currentPage) ?>">
+            <i class="fas fa-calendar-alt"></i>
+            <span>Manage Fines </span>
+        </a>
+
+        <div class="sidebar-heading">REPORT MANAGEMENT</div>
+
+        <a href="/labnexa/system/report/manage.php"
+           class="sidebar-link <?= menuActive('reports', $currentPage) ?>">
+            <i class="fas fa-chart-bar"></i>
+            <span>Generate Reports</span>
+        </a>
+
+
         <div class="sidebar-heading">MAINTENANCE</div>
 
         <a href="/labnexa/system/maintenance/manage.php"
@@ -74,13 +91,13 @@ function menuActive($page, $currentPage) {
             <i class="fas fa-tools"></i>
             <span>Equipment Maintenance</span>
         </a>
-        
+
         <a href="/labnexa/system/maintaintype/manage.php"
            class="sidebar-link <?= menuActive('maintaintype', $currentPage) ?>">
             <i class="fas fa-tools"></i>
             <span>Maintenance Type</span>
         </a>
-        
+
 
         <div class="sidebar-heading">RULES AND GUIDELINES</div>
 
@@ -89,7 +106,7 @@ function menuActive($page, $currentPage) {
             <i class="fas fa-tools"></i>
             <span>Guideline Management</span>
         </a>
-<a href="/labnexa/system/guidecategory/manage.php"
+        <a href="/labnexa/system/guidecategory/manage.php"
            class="sidebar-link <?= menuActive('guidecategory', $currentPage) ?>">
             <i class="fas fa-tools"></i>
             <span>Guideline Category Management</span>

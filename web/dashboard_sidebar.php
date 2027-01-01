@@ -54,6 +54,13 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             <span>Fine Management</span>
         </a>
 
+        <!-- Reports -->
+        <a href="reports.php"
+           class="sidebar-link <?= $currentPage == 'reports.php' ? 'active' : ''; ?>">
+            <i class="bi bi-file-earmark-bar-graph"></i>
+            <span>Reports</span>
+        </a>
+
         <!-- Guidelines -->
         <a href="guidelines.php"
            class="sidebar-link <?= $currentPage == 'guidelines.php' ? 'active' : ''; ?>">

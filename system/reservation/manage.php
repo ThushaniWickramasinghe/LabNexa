@@ -15,13 +15,14 @@ if (empty($_SESSION['csrf_token'])) {
 
 
 /* =====================================================
-   APPROVE / REJECT RESERVATION
+   APPROVE / REJECT / CANCEL RESERVATION
 ===================================================== */
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $action = $_POST['action'] ?? '';
     $reservationId = filter_input(INPUT_POST, 'reservation_id', FILTER_VALIDATE_INT);
+    $rejectionReason = trim($_POST['rejection_reason'] ?? '');
 
     if (!hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'] ?? '')) {
 
@@ -34,7 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit();
     }
 
-    if (!$reservationId || !in_array($action, ['approve', 'reject'], true)) {
+    if (!$reservationId || !in_array($action, ['approve', 'reject', 'cancel'], true)) {
 
         $_SESSION['reservation_message'] = [
             'type' => 'danger',
@@ -43,6 +44,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         header('Location: manage.php');
         exit();
+    }
+
+    if ($action === 'reject') {
+
+        if ($rejectionReason === '') {
+            $_SESSION['reservation_message'] = [
+                'type' => 'danger',
+                'text' => 'Please provide a reason for rejecting the reservation.'
+            ];
+
+            header('Location: manage.php');
+            exit();
+        }
+
+        if (strlen($rejectionReason) > 1000) {
+            $_SESSION['reservation_message'] = [
+                'type' => 'danger',
+                'text' => 'The rejection reason cannot exceed 1000 characters.'
+            ];
+
+            header('Location: manage.php');
+            exit();
+        }
     }
 
     try {
@@ -61,7 +85,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 EndDate,
                 ReturnTime,
                 Purpose,
-                Status
+                Status,
+                ActualHandoverDate
             FROM reservations
             WHERE ReservationId = ?
             FOR UPDATE
@@ -77,24 +102,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new Exception('Reservation not found.');
         }
 
-        if ($reservation['Status'] !== 'Pending') {
-            throw new Exception('This reservation has already been processed.');
+        if ($action === 'approve' || $action === 'reject') {
+
+            if ($reservation['Status'] !== 'Pending') {
+                throw new Exception('Only Pending reservations can be approved or rejected.');
+            }
+
+        } elseif ($action === 'cancel') {
+
+            if ($reservation['Status'] !== 'Approved') {
+                throw new Exception('Only Approved reservations can be cancelled by the administrator.');
+            }
+
+            if (!empty($reservation['ActualHandoverDate'])) {
+                throw new Exception('This reservation cannot be cancelled because the equipment has already been handed over.');
+            }
         }
 
 
-        /* =================================================
-           APPROVE RESERVATION
-        ================================================= */
+        /* APPROVE RESERVATION */
 
         if ($action === 'approve') {
-
-            /*
-             * LOCK THE EQUIPMENT ROW.
-             *
-             * Reserved is an expected status because LabNexa
-             * temporarily reserves equipment when a user
-             * submits a reservation request.
-             */
 
             $equipmentCheck = $db->prepare("
                 SELECT AvailabilityStatus
@@ -103,11 +131,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 FOR UPDATE
             ");
 
-            $equipmentCheck->bind_param(
-                'i',
-                $reservation['EquipmentId']
-            );
-
+            $equipmentCheck->bind_param('i', $reservation['EquipmentId']);
             $equipmentCheck->execute();
 
             $equipment = $equipmentCheck->get_result()->fetch_assoc();
@@ -117,30 +141,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('The requested equipment was not found.');
             }
 
-            /*
-             * Allow Available or Reserved.
-             * Do not allow Under Maintenance or Unavailable.
-             */
-
-            if (!in_array(
-                $equipment['AvailabilityStatus'],
-                ['Available', 'Reserved'],
-                true
-            )) {
-
+            if (!in_array($equipment['AvailabilityStatus'], ['Available', 'Reserved'], true)) {
                 throw new Exception(
                     'This equipment cannot be approved because it is under maintenance or unavailable.'
                 );
             }
 
-
-            /*
-             * CHECK OVERLAPPING RESERVATIONS.
-             *
-             * Exclude the current reservation.
-             * Check other Pending, Approved and Handed Over
-             * reservations to prevent overlapping requests.
-             */
+            /* CHECK OVERLAPPING RESERVATIONS */
 
             $conflict = $db->prepare("
                 SELECT ReservationId
@@ -175,21 +182,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $conflict->close();
 
             if ($existingReservation) {
-
                 throw new Exception(
                     'This equipment already has another pending, approved or handed-over reservation during the requested period. You cannot approve this request.'
                 );
             }
 
-
-            /*
-             * APPROVAL DETAILS
-             */
-
             $newStatus = 'Approved';
-
             $notificationType = 'RESERVATION_APPROVED';
-
             $notificationTitle = 'Reservation Approved';
 
             $notificationMessage =
@@ -197,45 +196,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
 
-        /* =================================================
-           REJECT RESERVATION
-        ================================================= */
+        /* REJECT RESERVATION */
 
-        else {
+        elseif ($action === 'reject') {
 
             $newStatus = 'Rejected';
-
             $notificationType = 'RESERVATION_REJECTED';
-
             $notificationTitle = 'Reservation Rejected';
 
             $notificationMessage =
-                'Your reservation request for the selected laboratory equipment has been rejected by the administrator. Please contact the laboratory administrator if you need further information.';
+                'Your reservation request for the selected laboratory equipment has been rejected by the administrator.'
+                . "\n\nReason for rejection:\n"
+                . $rejectionReason
+                . "\n\nPlease contact the laboratory administrator if you need further information.";
         }
 
 
-        /* =================================================
-           UPDATE RESERVATION STATUS
-        ================================================= */
+        /* CANCEL RESERVATION */
 
-        $update = $db->prepare("
-            UPDATE reservations
-            SET
-                Status = ?,
-                ApprovedAt = CASE
-                    WHEN ? = 'Approved' THEN NOW()
-                    ELSE NULL
-                END
-            WHERE ReservationId = ?
-              AND Status = 'Pending'
-        ");
+        else {
 
-        $update->bind_param(
-            'ssi',
-            $newStatus,
-            $newStatus,
-            $reservationId
-        );
+            $newStatus = 'Cancelled';
+            $notificationType = 'RESERVATION_CANCELLED';
+            $notificationTitle = 'Reservation Cancelled by Administrator';
+
+            $notificationMessage =
+                'Your approved reservation for the selected laboratory equipment has been cancelled by the administrator before handover. Please check your reservation details or contact the laboratory administrator if you need further information.';
+        }
+
+
+        /* UPDATE RESERVATION STATUS */
+
+        if ($action === 'cancel') {
+
+            $update = $db->prepare("
+                UPDATE reservations
+                SET Status = 'Cancelled'
+                WHERE ReservationId = ?
+                  AND Status = 'Approved'
+                  AND ActualHandoverDate IS NULL
+            ");
+
+            $update->bind_param('i', $reservationId);
+
+        } else {
+
+            $update = $db->prepare("
+                UPDATE reservations
+                SET
+                    Status = ?,
+                    ApprovedAt = CASE
+                        WHEN ? = 'Approved' THEN NOW()
+                        ELSE NULL
+                    END
+                WHERE ReservationId = ?
+                  AND Status = 'Pending'
+            ");
+
+            $update->bind_param('ssi', $newStatus, $newStatus, $reservationId);
+        }
 
         $update->execute();
 
@@ -246,9 +265,109 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $update->close();
 
 
-        /* =================================================
-           CREATE USER NOTIFICATION
-        ================================================= */
+        /* RECORD ADMINISTRATOR CANCELLATION AUDIT HISTORY */
+
+        if ($action === 'cancel') {
+
+            $adminId = (int)($_SESSION['USERID'] ?? 0);
+
+            if ($adminId <= 0) {
+                throw new Exception(
+                    'Unable to identify the administrator performing this cancellation.'
+                );
+            }
+
+            $adminName = trim(
+                (string)($_SESSION['FIRSTNAME'] ?? '') . ' ' .
+                (string)($_SESSION['LASTNAME'] ?? '')
+            );
+
+            if ($adminName === '') {
+                $adminName = 'Administrator';
+            }
+
+            $previousStatus = (string)$reservation['Status'];
+            $equipmentId = (int)$reservation['EquipmentId'];
+            $cancelledAt = date('Y-m-d H:i:s');
+
+            $equipmentNameStmt = $db->prepare("
+                SELECT EquipmentName
+                FROM equipment
+                WHERE EquipmentId = ?
+            ");
+
+            if (!$equipmentNameStmt) {
+                throw new Exception(
+                    'Unable to retrieve equipment details for cancellation audit history.'
+                );
+            }
+
+            $equipmentNameStmt->bind_param('i', $equipmentId);
+
+            if (!$equipmentNameStmt->execute()) {
+                throw new Exception(
+                    'Unable to retrieve equipment details for cancellation audit history.'
+                );
+            }
+
+            $equipmentData = $equipmentNameStmt->get_result()->fetch_assoc();
+            $equipmentNameStmt->close();
+
+            if (!$equipmentData) {
+                throw new Exception(
+                    'Equipment not found for cancellation audit history.'
+                );
+            }
+
+            $equipmentName = (string)$equipmentData['EquipmentName'];
+
+            $auditSql = "
+                INSERT INTO reservation_cancellation_audit (
+                    ReservationId,
+                    EquipmentId,
+                    EquipmentName,
+                    PreviousStatus,
+                    ActorType,
+                    ActorUserId,
+                    ActorName,
+                    Action,
+                    CancelledAt
+                )
+                VALUES (?, ?, ?, ?, 'Administrator', ?, ?, 'Cancelled', ?)
+            ";
+
+            $auditStmt = $db->prepare($auditSql);
+
+            if (!$auditStmt) {
+                throw new Exception(
+                    'Unable to prepare the administrator cancellation audit record. ' .
+                    $db->error
+                );
+            }
+
+            $auditStmt->bind_param(
+                'iississ',
+                $reservationId,
+                $equipmentId,
+                $equipmentName,
+                $previousStatus,
+                $adminId,
+                $adminName,
+                $cancelledAt
+            );
+
+            if (!$auditStmt->execute()) {
+                throw new Exception(
+                    'Unable to save the administrator cancellation audit record. ' .
+                    $auditStmt->error
+                );
+            }
+
+            $auditStmt->close();
+        }
+
+
+        /* CREATE USER NOTIFICATION */
 
         $notificationKey = 'reservation_' .
             $reservationId . '_' .
@@ -287,21 +406,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $notification->close();
 
 
-        /*
-         * RELEASE EQUIPMENT AFTER REJECTION.
-         *
-         * A rejected request must no longer keep the equipment
-         * marked as Reserved. However, preserve Reserved when
-         * another active reservation or live temporary hold exists.
-         * Preserve maintenance restrictions as well.
-         *
-         * Only update equipment that is currently Reserved. This
-         * avoids overwriting an administrator-set Unavailable or
-         * Under Maintenance status.
-         */
-        if ($action === 'reject') {
+        /* RELEASE EQUIPMENT AFTER REJECTION OR CANCELLATION */
 
-            // Lock the equipment row before recalculating its status.
+        if (in_array($action, ['reject', 'cancel'], true)) {
+
             $equipmentLock = $db->prepare("
                 SELECT EquipmentId, AvailabilityStatus
                 FROM equipment
@@ -311,6 +419,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $equipmentLock->bind_param('i', $reservation['EquipmentId']);
             $equipmentLock->execute();
+
             $lockedEquipment = $equipmentLock->get_result()->fetch_assoc();
             $equipmentLock->close();
 
@@ -353,13 +462,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        /*
-         * IMPORTANT:
-         *
-         * Approval does not release equipment. Approved equipment
-         * remains Reserved until it is physically returned or the
-         * reservation is otherwise released.
-         */
+
+        /* APPROVAL DOES NOT RELEASE EQUIPMENT */
 
         $db->commit();
 
@@ -367,7 +471,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'type' => 'success',
             'text' => ($action === 'approve')
                 ? 'Reservation approved successfully. A notification has been sent to the user.'
-                : 'Reservation rejected successfully. A notification has been sent to the user.'
+                : (($action === 'reject')
+                    ? 'Reservation rejected successfully. The rejection reason has been sent to the user.'
+                    : 'Approved reservation cancelled successfully. A notification has been sent to the user.')
         ];
 
     } catch (Throwable $e) {
@@ -389,14 +495,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
    RECONCILE EQUIPMENT LEFT RESERVED WITHOUT AN ACTIVE CLAIM
 ===================================================== */
 
-/*
- * This also repairs equipment left as Reserved by an older
- * rejected/cancelled request. Do not release equipment while
- * another active reservation or unexpired temporary hold exists.
- * An in-progress maintenance record takes priority over Available.
- * Only currently Reserved equipment is considered, so manually
- * selected Unavailable / Under Maintenance statuses are preserved.
- */
 $reconcileEquipmentSql = "
     UPDATE equipment e
     SET e.AvailabilityStatus = CASE
@@ -437,8 +535,15 @@ $statusFilter = $_GET['status'] ?? '';
 $allowedStatuses = [
     'Pending',
     'Approved',
-    'Rejected'
+    'Handed Over',
+    'Rejected',
+    'Cancelled',
+    'Returned'
 ];
+
+if (!in_array($statusFilter, $allowedStatuses, true)) {
+    $statusFilter = '';
+}
 
 $selectedReservationId = filter_input(
     INPUT_GET,
@@ -469,6 +574,7 @@ $sql = "
         r.Status,
         r.RequestedAt,
         r.ApprovedAt,
+        r.ActualHandoverDate,
         u.UserName,
         u.FirstName,
         u.LastName,
@@ -485,7 +591,7 @@ $sql = "
 
 $conditions = [];
 
-if (in_array($statusFilter, $allowedStatuses, true)) {
+if ($statusFilter !== '') {
     $conditions[] = "r.Status = ?";
 }
 
@@ -497,39 +603,21 @@ if (!empty($conditions)) {
     $sql .= " WHERE " . implode(' AND ', $conditions);
 }
 
-$sql .= " ORDER BY
-    CASE
-        WHEN r.Status = 'Pending' THEN 1
-        WHEN r.Status = 'Approved' THEN 2
-        ELSE 3
-    END,
-    r.RequestedAt DESC
-";
+$sql .= " ORDER BY r.ReservationId DESC";
 
 $stmt = $db->prepare($sql);
 
-$validStatusFilter = in_array(
-    $statusFilter,
-    $allowedStatuses,
-    true
-);
+if ($statusFilter !== '' && $selectedReservationId !== null) {
 
-if ($validStatusFilter && $selectedReservationId !== null) {
+    $stmt->bind_param('si', $statusFilter, $selectedReservationId);
 
-    $stmt->bind_param(
-        'si',
-        $statusFilter,
-        $selectedReservationId
-    );
-
-} elseif ($validStatusFilter) {
+} elseif ($statusFilter !== '') {
 
     $stmt->bind_param('s', $statusFilter);
 
 } elseif ($selectedReservationId !== null) {
 
     $stmt->bind_param('i', $selectedReservationId);
-
 }
 
 $stmt->execute();
@@ -554,16 +642,24 @@ $statsResult = $db->query("
         COUNT(*) AS total,
         SUM(CASE WHEN Status = 'Pending' THEN 1 ELSE 0 END) AS pending,
         SUM(CASE WHEN Status = 'Approved' THEN 1 ELSE 0 END) AS approved,
-        SUM(CASE WHEN Status = 'Rejected' THEN 1 ELSE 0 END) AS rejected
+        SUM(CASE WHEN Status = 'Handed Over' THEN 1 ELSE 0 END) AS handed_over,
+        SUM(CASE WHEN Status = 'Rejected' THEN 1 ELSE 0 END) AS rejected,
+        SUM(CASE WHEN Status = 'Cancelled' THEN 1 ELSE 0 END) AS cancelled,
+        SUM(CASE WHEN Status = 'Returned' THEN 1 ELSE 0 END) AS returned
     FROM reservations
 ");
 
-$stats = $statsResult->fetch_assoc();
+$stats = $statsResult
+    ? $statsResult->fetch_assoc()
+    : [];
 
 $totalReservations = (int)($stats['total'] ?? 0);
 $pendingReservations = (int)($stats['pending'] ?? 0);
 $approvedReservations = (int)($stats['approved'] ?? 0);
+$handedOverReservations = (int)($stats['handed_over'] ?? 0);
 $rejectedReservations = (int)($stats['rejected'] ?? 0);
+$cancelledReservations = (int)($stats['cancelled'] ?? 0);
+$returnedReservations = (int)($stats['returned'] ?? 0);
 
 
 /* =====================================================
@@ -666,6 +762,58 @@ ob_start();
     font-weight: 700;
 }
 
+/* RESERVATION CATEGORY TABS */
+
+.reservation-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid #e9eff5;
+}
+
+.reservation-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 10px 16px;
+    color: #71869d;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    transition: all .2s ease;
+}
+
+.reservation-tab:hover {
+    color: #1769aa;
+}
+
+.reservation-tab.active {
+    color: #1769aa;
+    border-bottom-color: #1769aa;
+}
+
+.reservation-tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 6px;
+    border-radius: 20px;
+    background: #edf2f7;
+    color: #52677d;
+    font-size: 10px;
+}
+
+.reservation-tab.active .reservation-tab-count {
+    background: #eaf2ff;
+    color: #1769aa;
+}
+
 .reservation-table {
     margin-top: 18px;
 }
@@ -710,6 +858,11 @@ ob_start();
     background: #fff0ed;
 }
 
+.res-status-cancelled {
+    color: #6c757d;
+    background: #eef0f2;
+}
+
 .reservation-action {
     border: none;
     border-radius: 6px;
@@ -736,15 +889,6 @@ ob_start();
 
 .reservation-reject:hover {
     background: #bd3e3a;
-}
-
-.reservation-filter {
-    max-width: 190px;
-    min-width: 150px;
-    border: 1px solid #dce6f0;
-    border-radius: 8px;
-    padding: 8px 10px;
-    font-size: 12px;
 }
 
 .reservation-empty {
@@ -780,9 +924,81 @@ ob_start();
     text-decoration: underline;
 }
 
+/* REJECTION MODAL */
+
+.rejection-modal .modal-content {
+    border: none;
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+.rejection-modal .modal-header {
+    background: #f8fafc;
+    border-bottom: 1px solid #e9eff5;
+    padding: 18px 22px;
+}
+
+.rejection-modal .modal-title {
+    color: #102a43;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.rejection-modal .modal-body {
+    padding: 22px;
+}
+
+.rejection-modal .form-label {
+    color: #294766;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.rejection-modal textarea {
+    border: 1px solid #dce6f0;
+    border-radius: 8px;
+    font-size: 13px;
+    resize: vertical;
+}
+
+.rejection-modal textarea:focus {
+    border-color: #245f87;
+    box-shadow: 0 0 0 3px rgba(36,95,135,.1);
+}
+
+.rejection-modal .modal-footer {
+    border-top: 1px solid #e9eff5;
+    padding: 15px 22px;
+}
+
+.rejection-submit {
+    background: #d9534f;
+    border: 1px solid #d9534f;
+    color: #fff;
+    border-radius: 7px;
+    padding: 8px 17px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.rejection-submit:hover {
+    background: #bd3e3a;
+    border-color: #bd3e3a;
+    color: #fff;
+}
+
 @media(max-width:768px) {
+
     .reservation-table-card {
         padding: 15px;
+    }
+
+    .reservation-tabs {
+        gap: 3px;
+    }
+
+    .reservation-tab {
+        padding: 9px 10px;
     }
 }
 
@@ -799,8 +1015,21 @@ ob_start();
         </h3>
 
         <p class="reservation-description">
-            Review, approve or reject equipment reservation requests.
+            Review requests, approve or reject Pending reservations, and cancel Approved reservations before handover.
         </p>
+    </div>
+
+    <div class="d-flex align-items-center gap-2 ms-auto">
+
+        <a href="../dashboard.php"
+           class="btn btn-primary"
+           style="background:#245f87;border-color:#245f87;border-radius:7px;font-size:12px;font-weight:600;padding:9px 17px;">
+
+            <i class="fas fa-home me-2"></i>
+            Home
+
+        </a>
+
     </div>
 
 </div>
@@ -833,7 +1062,6 @@ ob_start();
 
         <div>
             <i class="fas fa-info-circle me-2"></i>
-
             Showing reservation request
             <strong>#<?= (int)$selectedReservationId ?></strong>
         </div>
@@ -918,48 +1146,124 @@ ob_start();
             </small>
         </div>
 
+    </div>
 
-        <!-- STATUS FILTER -->
 
-        <form method="GET">
+    <!-- RESERVATION CATEGORY TABS -->
 
-            <?php if ($selectedReservationId !== null): ?>
+    <div class="reservation-tabs">
 
-                <input
-                    type="hidden"
-                    name="reservation_id"
-                    value="<?= (int)$selectedReservationId ?>">
+        <a
+            href="manage.php?<?= http_build_query([
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === '' ? 'active' : '' ?>"
+        >
+            All
 
-            <?php endif; ?>
+            <span class="reservation-tab-count">
+                <?= number_format($totalReservations) ?>
+            </span>
+        </a>
 
-            <select
-                name="status"
-                class="reservation-filter"
-                onchange="this.form.submit()">
 
-                <option value="">All Reservations</option>
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Pending',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Pending' ? 'active' : '' ?>"
+        >
+            Pending
 
-                <option value="Pending"
-                    <?= $statusFilter === 'Pending' ? 'selected' : '' ?>>
-                    Pending
-                </option>
+            <span class="reservation-tab-count">
+                <?= number_format($pendingReservations) ?>
+            </span>
+        </a>
 
-                <option value="Approved"
-                    <?= $statusFilter === 'Approved' ? 'selected' : '' ?>>
-                    Approved
-                </option>
 
-                <option value="Rejected"
-                    <?= $statusFilter === 'Rejected' ? 'selected' : '' ?>>
-                    Rejected
-                </option>
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Approved',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Approved' ? 'active' : '' ?>"
+        >
+            Approved
 
-            </select>
+            <span class="reservation-tab-count">
+                <?= number_format($approvedReservations) ?>
+            </span>
+        </a>
 
-        </form>
+
+        <!-- HANDED OVER CATEGORY -->
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Handed Over',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Handed Over' ? 'active' : '' ?>"
+        >
+            Handed Over
+
+            <span class="reservation-tab-count">
+                <?= number_format($handedOverReservations) ?>
+            </span>
+        </a>
+
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Rejected',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Rejected' ? 'active' : '' ?>"
+        >
+            Rejected
+
+            <span class="reservation-tab-count">
+                <?= number_format($rejectedReservations) ?>
+            </span>
+        </a>
+
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Cancelled',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Cancelled' ? 'active' : '' ?>"
+        >
+            Cancelled
+
+            <span class="reservation-tab-count">
+                <?= number_format($cancelledReservations) ?>
+            </span>
+        </a>
+
+
+        <!-- RETURNED CATEGORY -->
+
+        <a
+            href="manage.php?<?= http_build_query([
+                'status' => 'Returned',
+                'reservation_id' => $selectedReservationId
+            ]) ?>"
+            class="reservation-tab <?= $statusFilter === 'Returned' ? 'active' : '' ?>"
+        >
+            Returned
+
+            <span class="reservation-tab-count">
+                <?= number_format($returnedReservations) ?>
+            </span>
+        </a>
 
     </div>
 
+
+    <!-- TABLE -->
 
     <div class="table-responsive">
 
@@ -992,6 +1296,8 @@ ob_start();
                         $statusClass = 'res-status-approved';
                     } elseif ($reservation['Status'] === 'Rejected') {
                         $statusClass = 'res-status-rejected';
+                    } elseif ($reservation['Status'] === 'Cancelled') {
+                        $statusClass = 'res-status-cancelled';
                     }
 
                     $userName = trim(
@@ -1120,10 +1426,30 @@ ob_start();
 
                                 <!-- REJECT -->
 
+                                <button
+                                    type="button"
+                                    class="reservation-action reservation-reject"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#rejectionModal"
+                                    data-reservation-id="<?= (int)$reservation['ReservationId'] ?>">
+
+                                    <i class="fas fa-times"></i>
+                                    Reject
+
+                                </button>
+
+
+                            <?php elseif (
+                                $reservation['Status'] === 'Approved' &&
+                                empty($reservation['ActualHandoverDate'])
+                            ): ?>
+
+                                <!-- CANCEL APPROVED RESERVATION BEFORE HANDOVER -->
+
                                 <form
                                     method="POST"
                                     style="display:inline-block;"
-                                    onsubmit="return confirm('Are you sure you want to reject this reservation?');">
+                                    onsubmit="return confirm('Are you sure you want to cancel this approved reservation before handover?');">
 
                                     <input
                                         type="hidden"
@@ -1138,14 +1464,14 @@ ob_start();
                                     <input
                                         type="hidden"
                                         name="action"
-                                        value="reject">
+                                        value="cancel">
 
                                     <button
                                         type="submit"
                                         class="reservation-action reservation-reject">
 
-                                        <i class="fas fa-times"></i>
-                                        Reject
+                                        <i class="fas fa-ban"></i>
+                                        Cancel
 
                                     </button>
 
@@ -1154,7 +1480,7 @@ ob_start();
                             <?php else: ?>
 
                                 <small class="text-muted">
-                                    Already processed
+                                    No actions available
                                 </small>
 
                             <?php endif; ?>
@@ -1169,6 +1495,7 @@ ob_start();
 
                 <tr>
                     <td colspan="8" class="reservation-empty">
+
                         <i class="fas fa-calendar-times fa-2x mb-3"></i>
                         <br>
 
@@ -1176,6 +1503,11 @@ ob_start();
 
                             Reservation request #<?= (int)$selectedReservationId ?>
                             could not be found.
+
+                        <?php elseif ($statusFilter !== ''): ?>
+
+                            No <?= htmlspecialchars($statusFilter, ENT_QUOTES, 'UTF-8') ?>
+                            reservations found.
 
                         <?php else: ?>
 
@@ -1195,6 +1527,157 @@ ob_start();
     </div>
 
 </div>
+
+
+<!-- =====================================================
+     REJECTION REASON MODAL
+===================================================== -->
+
+<div
+    class="modal fade rejection-modal"
+    id="rejectionModal"
+    tabindex="-1"
+    aria-labelledby="rejectionModalLabel"
+    aria-hidden="true">
+
+    <div class="modal-dialog modal-dialog-centered">
+
+        <div class="modal-content">
+
+            <form method="POST" id="rejectionForm">
+
+                <div class="modal-header">
+
+                    <div>
+                        <h5 class="modal-title" id="rejectionModalLabel">
+                            <i class="fas fa-exclamation-circle text-danger me-2"></i>
+                            Reject Reservation
+                        </h5>
+
+                        <small class="text-muted">
+                            Provide a reason for rejecting this request.
+                        </small>
+                    </div>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close">
+                    </button>
+
+                </div>
+
+
+                <div class="modal-body">
+
+                    <input
+                        type="hidden"
+                        name="csrf_token"
+                        value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
+
+                    <input
+                        type="hidden"
+                        name="reservation_id"
+                        id="rejectionReservationId"
+                        value="">
+
+                    <input
+                        type="hidden"
+                        name="action"
+                        value="reject">
+
+
+                    <div class="mb-3">
+
+                        <label for="rejectionReason" class="form-label">
+                            Reason for Rejection
+                            <span class="text-danger">*</span>
+                        </label>
+
+                        <textarea
+                            name="rejection_reason"
+                            id="rejectionReason"
+                            class="form-control"
+                            rows="4"
+                            maxlength="1000"
+                            placeholder="Enter the reason for rejecting this reservation..."
+                            required></textarea>
+
+                        <div class="d-flex justify-content-between mt-2">
+
+                            <small class="text-muted">
+                                This reason will be sent to the user as a notification.
+                            </small>
+
+                            <small class="text-muted">
+                                Maximum 1000 characters
+                            </small>
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+
+                <div class="modal-footer">
+
+                    <button
+                        type="button"
+                        class="btn btn-light"
+                        data-bs-dismiss="modal"
+                        style="font-size:12px;border-radius:7px;padding:8px 17px;">
+
+                        Cancel
+
+                    </button>
+
+                    <button
+                        type="submit"
+                        class="btn rejection-submit">
+
+                        <i class="fas fa-times me-1"></i>
+                        Confirm Rejection
+
+                    </button>
+
+                </div>
+
+            </form>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+
+    const rejectionModal = document.getElementById('rejectionModal');
+
+    if (rejectionModal) {
+
+        rejectionModal.addEventListener('show.bs.modal', function (event) {
+
+            const button = event.relatedTarget;
+
+            if (!button) {
+                return;
+            }
+
+            const reservationId = button.getAttribute('data-reservation-id');
+
+            document.getElementById('rejectionReservationId').value = reservationId;
+
+            document.getElementById('rejectionReason').value = '';
+        });
+    }
+
+});
+</script>
 
 
 <?php

@@ -528,9 +528,12 @@ ob_start();
     color: #294766;
 }
 
+/* USER PROFILE IMAGE */
+
 .user-avatar {
     height: 37px;
     width: 37px;
+    min-width: 37px;
     flex: 0 0 37px;
     border-radius: 50%;
     background: #eaf2f9;
@@ -544,9 +547,11 @@ ob_start();
 }
 
 .user-avatar img {
+    display: block;
     height: 100%;
     width: 100%;
     object-fit: cover;
+    border-radius: 50%;
 }
 
 .user-name {
@@ -943,15 +948,75 @@ ob_start();
 
                     $isActive = (string)$user['Status'] === '1';
 
-                    $profileImage = $user['profile_image'] ?? '';
+                    /*
+                     * PROFILE IMAGE PATH
+                     */
 
-                    $imagePath = $profileImage !== ''
-                        ? '../' . ltrim($profileImage, '/')
-                        : '';
+                    $profileImage = trim($user['profile_image'] ?? '');
 
-                    $imageFile = $profileImage !== ''
-                        ? __DIR__ . '/../' . ltrim($profileImage, '/')
-                        : '';
+                    $imagePath = '';
+                    $imageFile = '';
+
+                    if ($profileImage !== '') {
+
+                        $profileImage = str_replace('\\', '/', $profileImage);
+                        $profileImage = ltrim($profileImage, '/');
+
+                        // Project root directory.
+                        $projectRoot = dirname(__DIR__, 2);
+
+                        $possibleImages = [];
+
+                        // Stored path already contains web/
+                        if (strpos($profileImage, 'web/') === 0) {
+
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/' . $profileImage,
+                                'url' => '../../' . $profileImage
+                            ];
+
+                        } else {
+
+                            // Relative path inside web directory.
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/web/' . $profileImage,
+                                'url' => '../../web/' . $profileImage
+                            ];
+
+                            // Common profile image folder.
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/web/profile/profile_image/' . basename($profileImage),
+                                'url' => '../../web/profile/profile_image/' . basename($profileImage)
+                            ];
+
+                            // Alternative profile image folder.
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/web/assets/profile_images/' . basename($profileImage),
+                                'url' => '../../web/assets/profile_images/' . basename($profileImage)
+                            ];
+
+                            // Common uploads folder.
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/web/uploads/profile_images/' . basename($profileImage),
+                                'url' => '../../web/uploads/profile_images/' . basename($profileImage)
+                            ];
+
+                            // Another common uploads folder.
+                            $possibleImages[] = [
+                                'file' => $projectRoot . '/web/uploads/profiles/' . basename($profileImage),
+                                'url' => '../../web/uploads/profiles/' . basename($profileImage)
+                            ];
+                        }
+
+                        foreach ($possibleImages as $possibleImage) {
+
+                            if (is_file($possibleImage['file'])) {
+                                $imageFile = $possibleImage['file'];
+                                $imagePath = $possibleImage['url'];
+                                break;
+                            }
+                        }
+                    }
 
                     $isCurrentAdmin = (int)$user['UserId'] === (int)($_SESSION['USERID'] ?? 0);
                     ?>
@@ -968,9 +1033,13 @@ ob_start();
 
                                 <div class="user-avatar">
 
-                                    <?php if ($imageFile !== '' && is_file($imageFile)): ?>
+                                    <?php if ($imageFile !== '' && $imagePath !== ''): ?>
 
-                                        <img src="<?= htmlspecialchars($imagePath, ENT_QUOTES, 'UTF-8') ?>" alt="Profile">
+                                        <img
+                                            src="<?= htmlspecialchars($imagePath, ENT_QUOTES, 'UTF-8') ?>"
+                                            alt="User Profile"
+                                            onerror="this.style.display='none'; this.parentElement.textContent='<?= htmlspecialchars($initial, ENT_QUOTES, 'UTF-8') ?>';"
+                                        >
 
                                     <?php else: ?>
 

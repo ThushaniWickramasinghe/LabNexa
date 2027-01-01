@@ -1,3 +1,4 @@
+
 <?php
 
 if (session_status() === PHP_SESSION_NONE) {
@@ -23,8 +24,20 @@ $conn = dbConn();
 
 if (!$conn) {
     die("Database connection failed.");
-    
 }
+
+/* =====================================================
+   RUN RESERVATION REMINDERS AND OVERDUE CHECKS
+   Triggered when an authenticated admin opens the system.
+===================================================== */
+
+if (!defined('LABNEXA_INTERNAL_CRON_TRIGGER')) {
+    define('LABNEXA_INTERNAL_CRON_TRIGGER', true);
+}
+
+require_once __DIR__ . '/cron/LabNexa_return_reminders_auto_cancel.php';
+
+
 /* =====================================================
    GENERATE MAINTENANCE OVERDUE NOTIFICATIONS
 ===================================================== */
@@ -86,4 +99,3 @@ if (isset($conn) && $conn instanceof mysqli) {
 
     }
 }
-

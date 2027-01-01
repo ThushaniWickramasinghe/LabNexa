@@ -32,7 +32,7 @@ function sendEmail($recipient = null, $recipient_name = null, $subject = null, $
         $mail->Username = 'thushani107@gmail.com'; // Your Gmail address
         $mail->Password = 'zhzyxftpanizhldq'; // Your Gmail password
         // Set the 'from' address and recipient
-        $mail->setFrom('your@gmail.com', 'CLMS');
+        $mail->setFrom('your@gmail.com', 'LabNexa');
         $mail->addAddress($recipient, $recipient_name);
 
         // Set email subject and body

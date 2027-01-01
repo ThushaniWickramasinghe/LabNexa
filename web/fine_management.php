@@ -3,7 +3,7 @@
 /**
  * LabNexa - User Fine Management
  * Displays fine summary, outstanding fines and payment history.
- * Includes independent search and filters for each tab.
+ * Includes independent search for each tab.
  * Allows users to view and print individual payment receipts.
  */
 
@@ -621,7 +621,7 @@ $paymentCount = $paymentRows->num_rows;
         font-weight: 700;
     }
 
-    /* SEARCH AND FILTER TOOLBAR */
+    /* SEARCH TOOLBAR */
 
     .fine-filter-area {
         display: flex;
@@ -662,27 +662,13 @@ $paymentCount = $paymentRows->num_rows;
         transition: border-color .2s, box-shadow .2s;
     }
 
-    .fine-search-input:focus,
-    .fine-filter-select:focus {
+    .fine-search-input:focus {
         border-color: #78a9d5;
         box-shadow: 0 0 0 3px rgba(40, 120, 189, .10);
     }
 
     .fine-search-input::placeholder {
         color: #9aa6b4;
-    }
-
-    .fine-filter-select {
-        height: 42px;
-        min-width: 165px;
-        padding: 8px 32px 8px 12px;
-        border: 1px solid #dfe6ee;
-        border-radius: 8px;
-        outline: none;
-        color: #52677d;
-        background-color: #fff;
-        font-size: 13px;
-        cursor: pointer;
     }
 
     .fine-clear-btn {
@@ -1009,11 +995,6 @@ $paymentCount = $paymentRows->num_rows;
         .fine-search-box {
             flex-basis: 100%;
         }
-
-        .fine-filter-select {
-            flex: 1;
-            min-width: 0;
-        }
     }
 
     @media (max-width: 480px) {
@@ -1033,10 +1014,6 @@ $paymentCount = $paymentRows->num_rows;
 
         .fine-filter-area {
             gap: 9px;
-        }
-
-        .fine-filter-select {
-            flex-basis: 100%;
         }
 
         .fine-clear-btn {
@@ -1263,7 +1240,7 @@ $paymentCount = $paymentRows->num_rows;
 
                 </div>
 
-                <!-- OUTSTANDING SEARCH AND FILTER -->
+                <!-- OUTSTANDING SEARCH -->
 
                 <div class="fine-filter-area">
 
@@ -1278,17 +1255,6 @@ $paymentCount = $paymentRows->num_rows;
                             autocomplete="off"
                             aria-label="Search outstanding fines">
                     </div>
-
-                    <select
-                        id="outstandingStatusFilter"
-                        class="fine-filter-select"
-                        aria-label="Filter outstanding fines by status">
-
-                        <option value="all">All Fine Statuses</option>
-                        <option value="unpaid">Unpaid</option>
-                        <option value="partial">Partially Paid</option>
-
-                    </select>
 
                     <button
                         type="button"
@@ -1335,9 +1301,7 @@ $paymentCount = $paymentRows->num_rows;
                                     $statusClass = strtolower($feeStatus) === 'paid' ? 'paid' : '';
                                 ?>
 
-                                <tr
-                                    class="outstanding-data-row"
-                                    data-status="<?= labnexaFineEscape(strtolower($feeStatus)) ?>">
+                                <tr class="outstanding-data-row">
 
                                     <td>
                                         <span class="fine-reservation">
@@ -1401,7 +1365,7 @@ $paymentCount = $paymentRows->num_rows;
                             <tr class="fine-no-results" id="outstandingNoResults">
                                 <td colspan="7">
                                     <i class="fas fa-search me-1"></i>
-                                    No outstanding fines match your search or selected filter.
+                                    No outstanding fines match your search.
                                 </td>
                             </tr>
 
@@ -1469,7 +1433,7 @@ $paymentCount = $paymentRows->num_rows;
 
                 </div>
 
-                <!-- PAYMENT SEARCH AND FILTER -->
+                <!-- PAYMENT SEARCH -->
 
                 <div class="fine-filter-area">
 
@@ -1484,18 +1448,6 @@ $paymentCount = $paymentRows->num_rows;
                             autocomplete="off"
                             aria-label="Search payment history">
                     </div>
-
-                    <select
-                        id="paymentMethodFilter"
-                        class="fine-filter-select"
-                        aria-label="Filter payments by payment method">
-
-                        <option value="all">All Payment Methods</option>
-                        <option value="cash">Cash</option>
-                        <option value="bank transfer">Bank Transfer</option>
-                        <option value="card">Card</option>
-
-                    </select>
 
                     <button
                         type="button"
@@ -1525,7 +1477,7 @@ $paymentCount = $paymentRows->num_rows;
                                 <th>Reservation</th>
                                 <th>Equipment</th>
                                 <th>Amount Paid</th>
-                                <th>Payment Method</th>
+                               
                                 <th>Payment Date</th>
                                 <th>Receipt</th>
                             </tr>
@@ -1561,9 +1513,7 @@ $paymentCount = $paymentRows->num_rows;
                                         <?= labnexaFineEscape(formatLabNexaLkr($payment['Amount'])) ?>
                                     </td>
 
-                                    <td>
-                                        <?= labnexaFineEscape($payment['PaymentMethod'] ?? '—') ?>
-                                    </td>
+                                    
 
                                     <td class="fine-date">
 
@@ -1623,7 +1573,7 @@ $paymentCount = $paymentRows->num_rows;
                             <tr class="fine-no-results" id="paymentNoResults">
                                 <td colspan="7">
                                     <i class="fas fa-search me-1"></i>
-                                    No payment records match your search or selected filter.
+                                    No payment records match your search.
                                 </td>
                             </tr>
 
@@ -1641,7 +1591,7 @@ $paymentCount = $paymentRows->num_rows;
 
 </div>
 
-<!-- TAB SWITCHING AND INDEPENDENT FILTERS -->
+<!-- TAB SWITCHING AND SEARCH -->
 
 <script>
 
@@ -1683,16 +1633,13 @@ function showFineTab(tabName) {
 
 
 /* =====================================================
-   OUTSTANDING FINES SEARCH AND FILTER
+   OUTSTANDING FINES SEARCH
 ===================================================== */
 
 function filterOutstandingFines() {
 
     const searchInput = document.getElementById('outstandingSearch');
-    const statusFilter = document.getElementById('outstandingStatusFilter');
-
     const searchText = searchInput.value.trim().toLowerCase();
-    const selectedStatus = statusFilter.value.toLowerCase();
 
     const rows = document.querySelectorAll('.outstanding-data-row');
 
@@ -1704,24 +1651,7 @@ function filterOutstandingFines() {
     rows.forEach(function(row) {
 
         const rowText = row.textContent.toLowerCase();
-        const rowStatus = row.getAttribute('data-status').toLowerCase();
-
-        const matchesSearch = rowText.includes(searchText);
-
-        let matchesStatus = true;
-
-        if (selectedStatus === 'unpaid') {
-
-            matchesStatus = rowStatus.includes('unpaid') &&
-                            !rowStatus.includes('partial');
-
-        } else if (selectedStatus === 'partial') {
-
-            matchesStatus = rowStatus.includes('partial');
-
-        }
-
-        const shouldShow = matchesSearch && matchesStatus;
+        const shouldShow = rowText.includes(searchText);
 
         row.style.display = shouldShow ? '' : 'none';
 
@@ -1740,16 +1670,13 @@ function filterOutstandingFines() {
 
 
 /* =====================================================
-   PAYMENT HISTORY SEARCH AND FILTER
+   PAYMENT HISTORY SEARCH
 ===================================================== */
 
 function filterPaymentHistory() {
 
     const searchInput = document.getElementById('paymentSearch');
-    const methodFilter = document.getElementById('paymentMethodFilter');
-
     const searchText = searchInput.value.trim().toLowerCase();
-    const selectedMethod = methodFilter.value.toLowerCase();
 
     const rows = document.querySelectorAll('.payment-data-row');
 
@@ -1761,20 +1688,7 @@ function filterPaymentHistory() {
     rows.forEach(function(row) {
 
         const rowText = row.textContent.toLowerCase();
-
-        const methodCell = row.cells[4];
-
-        const paymentMethod = methodCell
-            ? methodCell.textContent.trim().toLowerCase()
-            : '';
-
-        const matchesSearch = rowText.includes(searchText);
-
-        const matchesMethod =
-            selectedMethod === 'all' ||
-            paymentMethod === selectedMethod;
-
-        const shouldShow = matchesSearch && matchesMethod;
+        const shouldShow = rowText.includes(searchText);
 
         row.style.display = shouldShow ? '' : 'none';
 
@@ -1793,7 +1707,7 @@ function filterPaymentHistory() {
 
 
 /* =====================================================
-   CLEAR FILTERS
+   CLEAR SEARCH
 ===================================================== */
 
 function clearFineFilters(tabName) {
@@ -1801,15 +1715,11 @@ function clearFineFilters(tabName) {
     if (tabName === 'outstanding') {
 
         document.getElementById('outstandingSearch').value = '';
-        document.getElementById('outstandingStatusFilter').value = 'all';
-
         filterOutstandingFines();
 
     } else {
 
         document.getElementById('paymentSearch').value = '';
-        document.getElementById('paymentMethodFilter').value = 'all';
-
         filterPaymentHistory();
     }
 }
@@ -1821,32 +1731,11 @@ function clearFineFilters(tabName) {
 
 document.addEventListener('DOMContentLoaded', function() {
 
-    const outstandingSearch =
-        document.getElementById('outstandingSearch');
+    document.getElementById('outstandingSearch')
+        .addEventListener('input', filterOutstandingFines);
 
-    const outstandingStatusFilter =
-        document.getElementById('outstandingStatusFilter');
-
-    const paymentSearch =
-        document.getElementById('paymentSearch');
-
-    const paymentMethodFilter =
-        document.getElementById('paymentMethodFilter');
-
-
-    outstandingSearch.addEventListener('input', filterOutstandingFines);
-
-    outstandingStatusFilter.addEventListener(
-        'change',
-        filterOutstandingFines
-    );
-
-    paymentSearch.addEventListener('input', filterPaymentHistory);
-
-    paymentMethodFilter.addEventListener(
-        'change',
-        filterPaymentHistory
-    );
+    document.getElementById('paymentSearch')
+        .addEventListener('input', filterPaymentHistory);
 
 });
 

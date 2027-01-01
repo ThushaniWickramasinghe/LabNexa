@@ -33,7 +33,9 @@ if (empty($_SESSION['csrf_token'])) {
 $csrfToken = $_SESSION['csrf_token'];
 
 /* =====================================================
-   HANDLE PENDING RESERVATION CANCELLATION
+   HANDLE PRE-HANDOVER RESERVATION CANCELLATION
+   Users may cancel Pending or Approved reservations only
+   before the equipment has physically been handed over.
 ===================================================== */
 
 if (
@@ -71,6 +73,7 @@ if (
                 r.ReservationId,
                 r.EquipmentId,
                 r.Status,
+                r.ActualHandoverDate,
                 e.EquipmentName
             FROM reservations r
             INNER JOIN equipment e
@@ -99,9 +102,17 @@ if (
             throw new Exception('Reservation not found.');
         }
 
-        if ($reservationData['Status'] !== 'Pending') {
+        $cancellableStatuses = ['Pending', 'Approved'];
+
+        if (!in_array($reservationData['Status'], $cancellableStatuses, true)) {
             throw new Exception(
-                'Only reservations awaiting administrator approval can be cancelled.'
+                'Only Pending or Approved reservations can be cancelled.'
+            );
+        }
+
+        if (!empty($reservationData['ActualHandoverDate'])) {
+            throw new Exception(
+                'This reservation cannot be cancelled because the equipment has already been handed over.'
             );
         }
 
@@ -126,7 +137,8 @@ if (
             SET Status = 'Cancelled'
             WHERE ReservationId = ?
               AND UserId = ?
-              AND Status = 'Pending'
+              AND Status IN ('Pending', 'Approved')
+              AND ActualHandoverDate IS NULL
         ";
 
         $updateReservationStmt = $db->prepare($updateReservationSql);
@@ -153,23 +165,94 @@ if (
 
         $updateReservationStmt->close();
 
-        /* UPDATE EQUIPMENT AVAILABILITY */
+        /* RECORD USER CANCELLATION AUDIT HISTORY */
+
+        $previousStatus = (string)$reservationData['Status'];
+        $cancelledAt = date('Y-m-d H:i:s');
+
+        $auditSql = "
+            INSERT INTO reservation_cancellation_audit (
+                ReservationId,
+                EquipmentId,
+                EquipmentName,
+                PreviousStatus,
+                ActorType,
+                ActorUserId,
+                ActorName,
+                Action,
+                CancelledAt
+            )
+            VALUES (?, ?, ?, ?, 'User', ?, ?, 'Cancelled', ?)
+        ";
+
+        $auditStmt = $db->prepare($auditSql);
+
+        if (!$auditStmt) {
+            throw new Exception(
+                'Unable to prepare the cancellation audit record. ' . $db->error
+            );
+        }
+
+        $auditStmt->bind_param(
+            'iississ',
+            $reservationId,
+            $equipmentId,
+            $equipmentName,
+            $previousStatus,
+            $userId,
+            $userName,
+            $cancelledAt
+        );
+
+        if (!$auditStmt->execute()) {
+            throw new Exception(
+                'Unable to save the cancellation audit record. ' . $auditStmt->error
+            );
+        }
+
+        $auditStmt->close();
+
+        /* UPDATE EQUIPMENT AVAILABILITY SAFELY
+
+           Restore equipment only when:
+           - No other active reservation exists.
+           - No unexpired temporary reservation hold exists.
+           - No maintenance record is currently In Progress.
+
+           Only Reserved equipment is changed. Under Maintenance and
+           Unavailable statuses are deliberately preserved.
+        */
 
         $updateEquipmentSql = "
-            UPDATE equipment
-            SET AvailabilityStatus = 'Available'
-            WHERE EquipmentId = ?
-              AND AvailabilityStatus = 'Reserved'
+            UPDATE equipment e
+            SET e.AvailabilityStatus = 'Available'
+            WHERE e.EquipmentId = ?
+              AND e.AvailabilityStatus = 'Reserved'
+
               AND NOT EXISTS (
                   SELECT 1
                   FROM reservations r
-                  WHERE r.EquipmentId = equipment.EquipmentId
-                    AND r.ReservationId <> ?
+                  WHERE r.EquipmentId = e.EquipmentId
                     AND r.Status IN (
                         'Pending',
                         'Approved',
-                        'Handed Over'
+                        'Handed Over',
+                        'Overdue'
                     )
+              )
+
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM equipment_reservation_holds h
+                  WHERE h.EquipmentId = e.EquipmentId
+                    AND h.ExpiresAt > NOW()
+              )
+
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM maintenance m
+                  WHERE m.EquipmentId = e.EquipmentId
+                    AND m.Status = 'In Progress'
               )
         ";
 
@@ -177,19 +260,20 @@ if (
 
         if (!$updateEquipmentStmt) {
             throw new Exception(
-                'Unable to update equipment availability.'
+                'Unable to prepare equipment availability update. ' .
+                $db->error
             );
         }
 
         $updateEquipmentStmt->bind_param(
-            "ii",
-            $equipmentId,
-            $reservationId
+            "i",
+            $equipmentId
         );
 
         if (!$updateEquipmentStmt->execute()) {
             throw new Exception(
-                'Unable to update equipment availability.'
+                'Unable to update equipment availability. ' .
+                $updateEquipmentStmt->error
             );
         }
 
@@ -1862,7 +1946,10 @@ include 'dashboard_sidebar.php';
                                     View Reservation
                                 </a>
 
-                                <?php if ($reservation['Status'] === 'Pending'): ?>
+                                <?php if (
+                                    in_array($reservation['Status'], ['Pending', 'Approved'], true) &&
+                                    empty($reservation['ActualHandoverDate'])
+                                ): ?>
 
                                     <form
                                         method="POST"
