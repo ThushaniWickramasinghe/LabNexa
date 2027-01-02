@@ -10,40 +10,6 @@ if ($adminName === '') {
     $adminName = 'Administrator';
 }
 
-// Temporary notification count
-$unreadNotificationCount = 2;
-
-?>
-
-<header class="admin-header">
-
-    <div class="header-left">
-
-        <button type="button"
-                id="sidebarToggle"
-                class="sidebar-toggle"
-                aria-label="Toggle sidebar">
-            <i class="fas fa-bars"></i>
-        </button>
-
-        <a class="admin-brand" href="<?= ADMIN_BASE_URL ?>dashboard.php">
-            <i class="bi bi-cpu brand-icon"></i>
-            <span>Lab<span class="brand-nexa">Nexa</span></span>
-        </a>
-
-        <div class="header-divider"></div>
-
-        <div class="header-page-title">
-            <h5><?= htmlspecialchars($pageTitle ?? 'Dashboard') ?></h5>
-            <small>Laboratory Equipment Reservation System</small>
-        </div>
-
-    </div>
-
-    <div class="header-right">
-
- 
-<?php
 /* =====================================================
    FETCH ADMIN NOTIFICATIONS
 ===================================================== */
@@ -53,7 +19,7 @@ $adminNotifications = [];
 
 if (isset($conn) && $conn instanceof mysqli) {
 
-    // Unread notification count
+    // Get total unread notification count
     $countStmt = $conn->prepare("
         SELECT COUNT(*) AS total
         FROM admin_notifications
@@ -62,14 +28,17 @@ if (isset($conn) && $conn instanceof mysqli) {
 
     if ($countStmt) {
         $countStmt->execute();
+
         $countResult = $countStmt->get_result();
+
         $unreadNotifications = (int)(
             $countResult->fetch_assoc()['total'] ?? 0
         );
+
         $countStmt->close();
     }
 
-    // Latest notifications
+    // Fetch ALL notifications (no LIMIT)
     $notificationStmt = $conn->prepare("
         SELECT
             NotificationId,
@@ -78,12 +47,13 @@ if (isset($conn) && $conn instanceof mysqli) {
             IsRead,
             CreatedAt
         FROM admin_notifications
-        ORDER BY CreatedAt DESC
-        LIMIT 10
+        ORDER BY CreatedAt DESC, NotificationId DESC
     ");
 
     if ($notificationStmt) {
+
         $notificationStmt->execute();
+
         $notificationResult = $notificationStmt->get_result();
 
         while ($row = $notificationResult->fetch_assoc()) {
@@ -93,168 +63,413 @@ if (isset($conn) && $conn instanceof mysqli) {
         $notificationStmt->close();
     }
 }
+
 ?>
 
-<!-- ADMIN NOTIFICATION BELL -->
+<style>
 
-<div class="dropdown">
+/* =====================================================
+   ADMIN NOTIFICATION DROPDOWN
+===================================================== */
 
-    <button
-        class="btn position-relative"
-        type="button"
-        id="adminNotificationBell"
-        data-bs-toggle="dropdown"
-        aria-expanded="false"
-        aria-label="Notifications"
-        style="border:none;background:transparent;color:#52677d;"
-    >
+.admin-notification-dropdown {
+    width: 380px;
+    max-width: 90vw;
+    padding: 0 !important;
+    border: 1px solid #e9eff5 !important;
+    border-radius: 10px !important;
+    overflow: hidden;
+}
 
-        <i class="fas fa-bell fa-lg"></i>
+/* Header */
 
-        <?php if ($unreadNotifications > 0): ?>
+.admin-notification-header {
+    padding: 15px;
+    background: #ffffff;
+    border-bottom: 1px solid #e9eff5;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
 
-            <span
-                class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger"
-                id="notificationCount"
-            >
-                <?= $unreadNotifications > 99 ? '99+' : $unreadNotifications ?>
-            </span>
+/* Scrollable notification list */
 
-        <?php endif; ?>
+.admin-notification-list {
+    max-height: 450px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
 
-    </button>
+/* Scrollbar */
 
-    <!-- NOTIFICATION DROPDOWN -->
+.admin-notification-list::-webkit-scrollbar {
+    width: 7px;
+}
 
-    <div
-        class="dropdown-menu dropdown-menu-end shadow"
-        aria-labelledby="adminNotificationBell"
-        style="width:350px;max-width:90vw;padding:0;border:1px solid #e9eff5;"
-    >
+.admin-notification-list::-webkit-scrollbar-track {
+    background: #f4f7fa;
+}
 
-        <div class="d-flex justify-content-between align-items-center p-3 border-bottom">
+.admin-notification-list::-webkit-scrollbar-thumb {
+    background: #bdcbd8;
+    border-radius: 10px;
+}
 
-            <h6 class="mb-0 fw-bold">Notifications</h6>
+.admin-notification-list::-webkit-scrollbar-thumb:hover {
+    background: #8298ab;
+}
 
-            <small class="text-muted">
-                <?= $unreadNotifications ?> unread
-            </small>
+/* Individual notification */
 
-        </div>
+.admin-notification-item {
+    display: block;
+    padding: 14px 15px;
+    text-decoration: none;
+    border-bottom: 1px solid #edf1f5;
+    white-space: normal;
+    transition: background .2s ease;
+}
 
-        <div style="max-height:380px;overflow-y:auto;">
+.admin-notification-item:hover {
+    background: #f5f8fc !important;
+}
 
-            <?php if (!empty($adminNotifications)): ?>
+/* Unread */
 
-                <?php foreach ($adminNotifications as $notification): ?>
+.admin-notification-item.unread {
+    background: #f0f6ff;
+}
 
-                    <a
-                        href="/labnexa/system/notification_read.php?id=<?= (int)$notification['NotificationId'] ?>"
-                        class="dropdown-item p-3 border-bottom text-wrap"
-                        style="<?= (int)$notification['IsRead'] === 0
-                            ? 'background:#f0f6ff;'
-                            : 'background:#fff;' ?>"
-                    >
+/* Icon */
 
-                        <div class="d-flex gap-3">
+.admin-notification-icon {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    border-radius: 50%;
+    background: #fff2e6;
+    color: #d9822b;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
 
-                            <div
-                                class="rounded-circle d-flex align-items-center justify-content-center"
-                                style="width:36px;height:36px;min-width:36px;background:#fff2e6;color:#d9822b;"
-                            >
-                                <i class="fas fa-tools"></i>
-                            </div>
+/* Notification title */
 
-                            <div class="flex-grow-1">
+.admin-notification-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #102a43;
+    overflow-wrap: anywhere;
+}
 
-                                <div class="d-flex justify-content-between align-items-start">
+/* Message */
 
-                                    <strong style="font-size:12px;color:#102a43;">
-                                        <?= htmlspecialchars(
-                                            $notification['Title'],
-                                            ENT_QUOTES,
-                                            'UTF-8'
-                                        ) ?>
-                                    </strong>
+.admin-notification-message {
+    font-size: 11px;
+    color: #52677d;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
 
-                                    <?php if ((int)$notification['IsRead'] === 0): ?>
+/* Date */
 
-                                        <span
-                                            style="width:8px;height:8px;border-radius:50%;background:#1769aa;display:inline-block;"
-                                        ></span>
+.admin-notification-date {
+    font-size: 10px;
+    color: #8293a5;
+}
 
-                                    <?php endif; ?>
+/* Unread indicator */
 
-                                </div>
+.admin-notification-dot {
+    width: 8px;
+    height: 8px;
+    min-width: 8px;
+    border-radius: 50%;
+    background: #1769aa;
+    margin-top: 4px;
+}
 
-                                <p class="mb-1 mt-1"
-                                   style="font-size:11px;color:#52677d;white-space:normal;">
+/* Empty state */
 
-                                    <?= htmlspecialchars(
-                                        $notification['Message'],
-                                        ENT_QUOTES,
-                                        'UTF-8'
-                                    ) ?>
+.admin-notification-empty {
+    padding: 35px 15px;
+    text-align: center;
+    color: #8293a5;
+}
 
-                                </p>
+@media (max-width: 576px) {
 
-                                <small class="text-muted" style="font-size:10px;">
+    .admin-notification-dropdown {
+        width: 340px;
+    }
 
-                                    <?= date(
-                                        'd M Y, h:i A',
-                                        strtotime($notification['CreatedAt'])
-                                    ) ?>
+    .admin-notification-list {
+        max-height: 400px;
+    }
 
-                                </small>
+}
 
-                            </div>
+</style>
 
-                        </div>
 
-                    </a>
+<header class="admin-header">
 
-                <?php endforeach; ?>
+    <div class="header-left">
 
-            <?php else: ?>
+        <button type="button"
+                id="sidebarToggle"
+                class="sidebar-toggle"
+                aria-label="Toggle sidebar">
 
-                <div class="text-center p-4">
+            <i class="fas fa-bars"></i>
 
-                    <i class="far fa-bell fa-2x text-muted mb-2"></i>
+        </button>
 
-                    <p class="mb-0 text-muted" style="font-size:12px;">
-                        No notifications received.
-                    </p>
+        <a class="admin-brand" href="<?= ADMIN_BASE_URL ?>dashboard.php">
 
-                </div>
+            <i class="bi bi-cpu brand-icon"></i>
 
-            <?php endif; ?>
+            <span>Lab<span class="brand-nexa">Nexa</span></span>
+
+        </a>
+
+        <div class="header-divider"></div>
+
+        <div class="header-page-title">
+
+            <h5><?= htmlspecialchars($pageTitle ?? 'Dashboard', ENT_QUOTES, 'UTF-8') ?></h5>
+
+            <small>Laboratory Equipment Reservation System</small>
 
         </div>
 
     </div>
 
-</div>
 
-        <!-- Admin Profile -->
-        <div class="admin-profile">
+    <div class="header-right">
 
-            <div class="admin-avatar">
-                <i class="fas fa-user-shield"></i>
-            </div>
 
-            <div class="admin-details">
-                <strong><?= htmlspecialchars($adminName) ?></strong>
-                <small>System Administrator</small>
+        <!-- =========================================
+             ADMIN NOTIFICATION BELL
+        ========================================== -->
+
+        <div class="dropdown">
+
+            <button
+                class="btn position-relative"
+                type="button"
+                id="adminNotificationBell"
+                data-bs-toggle="dropdown"
+                data-bs-auto-close="outside"
+                aria-expanded="false"
+                aria-label="Notifications"
+                style="border:none;background:transparent;color:#52677d;"
+            >
+
+                <i class="fas fa-bell fa-lg"></i>
+
+                <?php if ($unreadNotifications > 0): ?>
+
+                    <span
+                        class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger"
+                        id="notificationCount"
+                    >
+
+                        <?= $unreadNotifications > 99
+                            ? '99+'
+                            : $unreadNotifications ?>
+
+                    </span>
+
+                <?php endif; ?>
+
+            </button>
+
+
+            <!-- NOTIFICATION DROPDOWN -->
+
+            <div
+                class="dropdown-menu dropdown-menu-end shadow admin-notification-dropdown"
+                aria-labelledby="adminNotificationBell"
+            >
+
+
+                <!-- HEADER -->
+
+                <div class="admin-notification-header">
+
+                    <div class="d-flex justify-content-between align-items-center">
+
+                        <h6 class="mb-0 fw-bold" style="color:#102a43;">
+
+                            <i class="fas fa-bell me-2"></i>
+                            Notifications
+
+                        </h6>
+
+                        <span class="badge bg-light text-primary">
+
+                            <?= $unreadNotifications ?> unread
+
+                        </span>
+
+                    </div>
+
+                    <small class="text-muted" style="font-size:10px;">
+
+                        <?= count($adminNotifications) ?> notifications
+
+                    </small>
+
+                </div>
+
+
+                <!-- SCROLLABLE NOTIFICATION LIST -->
+
+                <div class="admin-notification-list">
+
+
+                    <?php if (!empty($adminNotifications)): ?>
+
+
+                        <?php foreach ($adminNotifications as $notification): ?>
+
+                            <a
+                                href="/labnexa/system/notification_read.php?id=<?= (int)$notification['NotificationId'] ?>"
+                                class="admin-notification-item <?= (int)$notification['IsRead'] === 0 ? 'unread' : '' ?>"
+                            >
+
+                                <div class="d-flex gap-3">
+
+                                    <!-- ICON -->
+
+                                    <div class="admin-notification-icon">
+
+                                        <i class="fas fa-bell"></i>
+
+                                    </div>
+
+
+                                    <!-- CONTENT -->
+
+                                    <div class="flex-grow-1">
+
+                                        <div class="d-flex justify-content-between align-items-start gap-2">
+
+                                            <strong class="admin-notification-title">
+
+                                                <?= htmlspecialchars(
+                                                    $notification['Title'],
+                                                    ENT_QUOTES,
+                                                    'UTF-8'
+                                                ) ?>
+
+                                            </strong>
+
+
+                                            <?php if ((int)$notification['IsRead'] === 0): ?>
+
+                                                <span class="admin-notification-dot"></span>
+
+                                            <?php endif; ?>
+
+                                        </div>
+
+
+                                        <p class="mb-1 mt-1 admin-notification-message">
+
+                                            <?= htmlspecialchars(
+                                                $notification['Message'],
+                                                ENT_QUOTES,
+                                                'UTF-8'
+                                            ) ?>
+
+                                        </p>
+
+
+                                        <small class="admin-notification-date">
+
+                                            <i class="far fa-clock me-1"></i>
+
+                                            <?= !empty($notification['CreatedAt'])
+                                                ? date(
+                                                    'd M Y, h:i A',
+                                                    strtotime($notification['CreatedAt'])
+                                                )
+                                                : '' ?>
+
+                                        </small>
+
+                                    </div>
+
+                                </div>
+
+                            </a>
+
+                        <?php endforeach; ?>
+
+
+                    <?php else: ?>
+
+
+                        <div class="admin-notification-empty">
+
+                            <i class="far fa-bell fa-2x mb-2"></i>
+
+                            <p class="mb-0" style="font-size:12px;">
+
+                                No notifications received.
+
+                            </p>
+
+                        </div>
+
+
+                    <?php endif; ?>
+
+
+                </div>
+
             </div>
 
         </div>
 
-        <!-- Logout -->
+
+        <!-- =========================================
+             ADMIN PROFILE
+        ========================================== -->
+
+        <div class="admin-profile">
+
+            <div class="admin-avatar">
+
+                <i class="fas fa-user-shield"></i>
+
+            </div>
+
+            <div class="admin-details">
+
+                <strong><?= htmlspecialchars($adminName, ENT_QUOTES, 'UTF-8') ?></strong>
+
+                <small>System Administrator</small>
+
+            </div>
+
+        </div>
+
+
+        <!-- LOGOUT -->
+
         <a href="/labnexa/system/logout.php"
            class="header-logout"
            title="Logout">
+
             <i class="fas fa-sign-out-alt"></i>
+
         </a>
+
 
     </div>
 
